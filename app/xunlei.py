@@ -734,6 +734,11 @@ class XunleiClient:
 
     # 扫描弹窗里的种子文件列表：带 checkbox 且同一行里有文件大小的行。
     # 表头的「全选」checkbox 所在行没有大小，会被自然跳过。
+    # 教训（v1.6.1 实测翻车）：绝不能在找不到弹窗时退回扫描整个页面，
+    # 也不能向上走太多层祖先——主文件列表的行向上走到大容器时，
+    # 文本里混进了左下角「已用5.2TB / 40.2TB」，TB 会被误认成文件
+    # 大小，于是把网盘主列表的文件夹当成了种子文件。所以：只扫
+    # 弹窗容器内、行高 ≤ 90px、行文本 ≤ 300 字的行。
     _SCAN_FILES_JS = r"""
     () => {
       const sizeRe = /(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB)/i;
@@ -743,19 +748,29 @@ class XunleiClient:
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
-      let roots = [...document.querySelectorAll(
-        '[class*="dialog" i], [class*="modal" i], [role="dialog"]')]
+      const roots = [...document.querySelectorAll(
+        '[class*="dialog" i], [class*="modal" i], [class*="drawer" i],'
+        + ' [class*="popup" i], [role="dialog"]')]
         .filter((r) => vis(r) && r.querySelector('input[type="checkbox"]'));
-      if (!roots.length) roots = [document.body];
+      if (!roots.length) return [];
       const root = roots[roots.length - 1];
+      const findRow = (cb) => {
+        let row = cb;
+        for (let i = 0; i < 6 && row.parentElement; i++) {
+          row = row.parentElement;
+          const t = row.textContent || '';
+          const r = row.getBoundingClientRect();
+          if (sizeRe.test(t) && r.height <= 90 && t.length <= 300) {
+            return row;
+          }
+          if (r.height > 120) return null;
+        }
+        return null;
+      };
       const out = [];
       for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
-        let row = cb;
-        for (let i = 0; i < 8 && row.parentElement; i++) {
-          row = row.parentElement;
-          if (sizeRe.test(row.textContent || '')) break;
-        }
-        if (!row || !sizeRe.test(row.textContent || '')) continue;
+        const row = findRow(cb);
+        if (!row) continue;
         const texts = [...row.querySelectorAll('*')]
           .filter((e) => e.childElementCount === 0)
           .map((e) => (e.textContent || '').trim())
@@ -776,6 +791,7 @@ class XunleiClient:
     """
 
     # 按序号勾选/取消弹窗文件列表（keep 是要保留的文件序号数组）
+    # 同样只在弹窗容器内操作；弹窗不在就返回 total=0，绝不碰主列表。
     _APPLY_SELECTION_JS = r"""
     (keep) => {
       const sizeRe = /(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB)/i;
@@ -783,19 +799,27 @@ class XunleiClient:
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
-      let roots = [...document.querySelectorAll(
-        '[class*="dialog" i], [class*="modal" i], [role="dialog"]')]
+      const roots = [...document.querySelectorAll(
+        '[class*="dialog" i], [class*="modal" i], [class*="drawer" i],'
+        + ' [class*="popup" i], [role="dialog"]')]
         .filter((r) => vis(r) && r.querySelector('input[type="checkbox"]'));
-      if (!roots.length) roots = [document.body];
+      if (!roots.length) return {total: 0, changed: 0, states: []};
       const root = roots[roots.length - 1];
       const cbs = [];
       for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
         let row = cb;
-        for (let i = 0; i < 8 && row.parentElement; i++) {
+        let ok = false;
+        for (let i = 0; i < 6 && row.parentElement; i++) {
           row = row.parentElement;
-          if (sizeRe.test(row.textContent || '')) break;
+          const t = row.textContent || '';
+          const r = row.getBoundingClientRect();
+          if (sizeRe.test(t) && r.height <= 90 && t.length <= 300) {
+            ok = true;
+            break;
+          }
+          if (r.height > 120) break;
         }
-        if (row && sizeRe.test(row.textContent || '')) cbs.push(cb);
+        if (ok) cbs.push(cb);
       }
       let changed = 0;
       cbs.forEach((cb, i) => {
@@ -808,6 +832,19 @@ class XunleiClient:
       });
       return {total: cbs.length, changed,
               states: cbs.map((cb) => !!cb.checked)};
+    }
+    """
+
+    # 页面上有没有打开着的弹窗（dialog/modal/drawer/popup 类容器）
+    _DIALOG_OPEN_JS = r"""
+    () => {
+      const vis = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      return [...document.querySelectorAll(
+        '[class*="dialog" i], [class*="modal" i], [class*="drawer" i],'
+        + ' [class*="popup" i], [role="dialog"]')].some(vis);
     }
     """
 
@@ -882,6 +919,22 @@ class XunleiClient:
                             else "根目录",
                             "files": [],
                         }
+                    # 弹窗已消失又没读到成功提示：多半是确认即提交、
+                    # 弹窗直接关了。明确报错，不要再去主列表里乱扫。
+                    try:
+                        dialog_open = await page.evaluate(
+                            self._DIALOG_OPEN_JS)
+                    except Exception:
+                        dialog_open = True
+                    if not dialog_open:
+                        shot = await self._debug_shot(
+                            page, "dialog-closed")
+                        raise XunleiError(
+                            "点确认后弹窗直接关闭了（这类任务没有文件"
+                            "选择步骤，可能已直接提交），请到迅雷"
+                            "「传输列表」确认任务是否已创建。"
+                            f"已保存页面截图：{shot}",
+                            step="dialog-closed", screenshot=shot)
                 await page.wait_for_timeout(2000)
             if not files:
                 shot = await self._debug_shot(page, "parse-file-list")
@@ -907,6 +960,17 @@ class XunleiClient:
             page = await self._ensure_page()
             pending = self._pending
             try:
+                try:
+                    dialog_open = await page.evaluate(self._DIALOG_OPEN_JS)
+                except Exception:
+                    dialog_open = True
+                if not dialog_open:
+                    shot = await self._debug_shot(page, "apply-selection")
+                    raise XunleiError(
+                        "确认时弹窗已经关掉了，无法勾选文件（任务可能"
+                        "已在第一步直接提交，请看迅雷「传输列表」确认）。"
+                        f"已保存页面截图：{shot}",
+                        step="apply-selection", screenshot=shot)
                 res = await page.evaluate(
                     self._APPLY_SELECTION_JS, selected)
                 if not res or res.get("total", 0) == 0:
