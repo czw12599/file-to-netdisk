@@ -4,10 +4,8 @@
   GET  /                    中文 Web 界面
   GET  /api/health          健康检查
   GET  /api/login/status    迅雷登录状态
-  POST /api/login           用已保存的账号密码登录迅雷
-  POST /api/login/credentials 在网页保存迅雷账号密码（本机存储）
-  POST /api/login/creditkey 保存短信验证的 creditkey
-  POST /api/login/reset-verify 重置验证状态（清旧 creditkey、用户名切回裸号）
+  GET  /api/login/qr        登录二维码截图（PNG）
+  POST /api/login/refresh   刷新登录二维码
   POST /api/transfer        一键转存 {input, folder}
   GET  /api/history         最近转存记录（本地数据库）
 """
@@ -15,7 +13,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import config, db
@@ -42,58 +40,29 @@ async def health() -> dict:
 async def login_status() -> dict:
     try:
         return await client.login_status()
-    except Exception as exc:  # 网络失败等
-        return {"logged_in": False, "detail": f"检查失败：{exc}"}
+    except Exception as exc:  # 浏览器启动失败等
+        return {"logged_in": False, "detail": f"检查失败：{exc}", "url": ""}
 
 
-@app.post("/api/login")
-async def login() -> dict:
+@app.get("/api/login/qr")
+async def login_qr() -> Response:
     try:
-        return await client.login()
-    except Exception as exc:
-        return {"logged_in": False, "detail": f"登录失败：{exc}"}
+        png = await client.login_qr_png()
+    except Exception as exc:  # 浏览器启动失败、页面打不开等，返回明确错误
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "message": f"二维码获取失败：{exc}"},
+        )
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
-class CredentialsIn(BaseModel):
-    username: str
-    password: str
-
-
-@app.post("/api/login/credentials")
-async def login_credentials(body: CredentialsIn) -> dict:
-    """在网页保存迅雷账号密码：只存本机 data/db，优先于 .env。"""
-    try:
-        result = await client.set_credentials(body.username, body.password)
-    except Exception as exc:
-        return {"ok": False, "message": f"保存失败：{exc}"}
-    if result.get("ok"):
-        result["message"] = "已保存，点「登录 / 重新登录」试登录"
-    return result
-
-
-class CreditKeyIn(BaseModel):
-    credit_key: str
-
-
-@app.post("/api/login/reset-verify")
-async def login_reset_verify() -> dict:
-    """重置验证状态：清掉旧 creditkey/登录态，用户名切回裸号。"""
-    try:
-        return await client.reset_verify_state()
-    except Exception as exc:
-        return {"ok": False, "message": f"重置失败：{exc}"}
-
-
-@app.post("/api/login/creditkey")
-async def login_creditkey(body: CreditKeyIn) -> dict:
-    """保存短信验证后拿到的 creditkey，并自动把用户名切换为 +86 形式。"""
-    if not body.credit_key.strip():
-        return {"ok": False, "message": "creditkey 为空"}
-    try:
-        result = await client.set_credit_key(body.credit_key)
-    except Exception as exc:
-        return {"ok": False, "message": f"保存失败：{exc}"}
-    return {**result, "message": "已保存，请再点一次「登录 / 重新登录」"}
+@app.post("/api/login/refresh")
+async def login_refresh() -> dict:
+    return await client.login_refresh()
 
 
 class TransferIn(BaseModel):
@@ -116,7 +85,7 @@ async def transfer(body: TransferIn) -> dict:
 
     # 第二步：在迅雷网盘里提交离线任务
     try:
-        result = await client.add_offline_task(magnet, folder, name)
+        result = await client.add_offline_task(magnet, folder)
     except XunleiError as exc:
         db.record_transfer(
             body.input, magnet, name, folder, False, exc.step or "xunlei", str(exc)
@@ -125,6 +94,7 @@ async def transfer(body: TransferIn) -> dict:
             "ok": False,
             "stage": exc.step or "xunlei",
             "message": str(exc),
+            "screenshot": exc.screenshot,
             "magnet": magnet,
         }
     db.record_transfer(
@@ -170,9 +140,9 @@ HTML_PAGE = """<!DOCTYPE html>
           padding: 18px; margin-bottom: 16px; }
   .card h2 { font-size: 16px; margin: 0 0 12px; }
   label { display: block; font-size: 14px; color: #444; margin: 10px 0 6px; }
-  input[type="text"], input[type="password"] { width: 100%; padding: 10px 12px; font-size: 15px;
+  input[type="text"] { width: 100%; padding: 10px 12px; font-size: 15px;
     border: 1px solid #c9d1d9; border-radius: 8px; outline: none; }
-  input[type="text"]:focus, input[type="password"]:focus { border-color: #2f7cf6; }
+  input[type="text"]:focus { border-color: #2f7cf6; }
   button { background: #2f7cf6; color: #fff; border: 0; border-radius: 8px;
     padding: 10px 22px; font-size: 15px; cursor: pointer; }
   button:disabled { background: #9db9dd; cursor: wait; }
@@ -180,13 +150,13 @@ HTML_PAGE = """<!DOCTYPE html>
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
     background: #c0392b; vertical-align: middle; margin-right: 6px; }
   .dot.on { background: #27ae60; }
+  #qrBox { display: none; margin-top: 12px; text-align: center; }
+  #qrBox img { max-width: 320px; width: 100%; border: 1px solid #e3e7eb;
+    border-radius: 8px; background: #fff; }
   #log { background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 12px;
     font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
     min-height: 120px; white-space: pre-wrap; word-break: break-all; }
   .hint { color: #888; font-size: 13px; margin-top: 8px; }
-  #reviewCall { width: 100%; box-sizing: border-box; background: #f4f6f8;
-    border: 1px solid #e3e7eb; border-radius: 8px; padding: 10px;
-    font-size: 12px; font-family: monospace; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -198,43 +168,15 @@ HTML_PAGE = """<!DOCTYPE html>
     <h2>迅雷账号</h2>
     <div><span class="dot" id="loginDot"></span><span id="loginText">正在检查登录状态…</span></div>
     <div style="margin-top:12px">
-      <button class="ghost" id="btnLogin">登录 / 重新登录</button>
+      <button class="ghost" id="btnLogin">登录迅雷（扫码）</button>
       <button class="ghost" id="btnStatus">刷新状态</button>
     </div>
-    <p class="hint">账号密码登录（与 OpenList 迅雷驱动相同的接口方式，不再扫码）：直接在下面填账号密码保存就行，不用改服务器文件。登录态保存在本地，过期自动刷新。</p>
-    <div style="margin-top:14px; border-top: 1px solid #eef2f7; padding-top: 6px">
-      <label for="credUser">迅雷账号（手机号 / 邮箱 / 用户名）</label>
-      <input type="text" id="credUser" placeholder="手机号首次登录先用不带 +86 的 11 位裸号">
-      <label for="credPass">迅雷密码</label>
-      <input type="password" id="credPass" placeholder="只保存在飞牛本机，不会发到别处">
-      <div style="margin-top:12px">
-        <button class="ghost" id="btnCredSave">保存账号密码</button>
-        <span class="hint" id="credSaveMsg"></span>
-      </div>
-      <p class="hint">当前账号：<span id="credCurrent">未设置</span>。账号密码只存放在飞牛的 data/db 里（文件权限 600），网页保存的优先于 .env。</p>
-    </div>
-    <div id="verifyBox" style="display:none; margin-top:10px">
-      <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证。验证页面链接单独打开是空白的（迅雷那边的问题，很多人都这样），只能走下面这套控制台流程，其实就是一次复制粘贴：</p>
-      <ol class="hint" style="line-height:1.9; padding-left:20px; margin:6px 0">
-        <li>把下面输入框里这一整行全部复制（点一下输入框，Ctrl+A 全选，Ctrl+C 复制）；</li>
-        <li>打开 <a href="https://i.xunlei.com/xlcaptcha/android.html" target="_blank" rel="noopener">i.xunlei.com/xlcaptcha/android.html</a>（注意是这个页面，不是迅雷首页，reviewCb 只在这个页面里有），按 Ctrl+Shift+J 打开控制台，点最下面带 &gt; 的输入行；</li>
-        <li>如果控制台提示先输入 allow pasting，就打这几个字回车，再继续下一步；</li>
-        <li>Ctrl+V 粘贴那一整行，按回车，页面中间会出现短信验证框，把验证完成；</li>
-        <li>验证完不要刷新页面，回控制台找 VERTIFY_SUCC_FUNC 那一行，复制里面的 creditkey，复制回来；</li>
-        <li>把 creditkey 粘贴到下方保存，再点一次「登录 / 重新登录」。</li>
-      </ol>
-      <textarea id="reviewCall" rows="4" readonly></textarea>
+    <div id="qrBox">
+      <p class="hint">用迅雷 App 扫一扫下面的二维码登录（首次出图较慢，约 40 秒自动刷新一次）</p>
+      <p class="hint" id="qrMsg" style="color:#c0392b"></p>
+      <img id="qrImg" alt="登录二维码">
       <div style="margin-top:10px">
-        <input type="text" id="creditKey" placeholder="粘贴控制台给出的 creditkey">
-      </div>
-      <div style="margin-top:10px">
-        <button class="ghost" id="btnCredit">保存信用密钥</button>
-        <span class="hint" id="creditMsg"></span>
-      </div>
-      <p class="hint">注意：不要短时间内反复点登录、反复验证，迅雷会临时限制，失败了等几分钟再试。如果反复失败、验证对不上，点下面的「重置验证状态」清掉旧数据（用户名会切回不带 +86 的裸号），再重新点登录生成新的一行验证命令。</p>
-      <div style="margin-top:6px">
-        <button class="ghost" id="btnResetVerify">重置验证状态</button>
-        <span class="hint" id="resetMsg"></span>
+        <button class="ghost" id="btnQrRefresh">刷新二维码</button>
       </div>
     </div>
   </div>
@@ -267,6 +209,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 const $ = (id) => document.getElementById(id);
+let qrTimer = null, statusTimer = null;
 
 function log(msg) {
   const el = $("log");
@@ -275,107 +218,68 @@ function log(msg) {
   el.scrollTop = el.scrollHeight;
 }
 
-function showStatus(j) {
-  $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
-  $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
-  if (j.username_masked) $("credCurrent").textContent = j.username_masked;
-  if (j.need_verify) {
-    $("reviewCall").value = j.review_call ||
-      (j.review_data ? "reviewCb(" + JSON.stringify(j.review_data) + ")" : "");
-    $("verifyBox").style.display = "block";
-  } else if (j.logged_in) {
-    $("verifyBox").style.display = "none";
-  }
-}
-
-$("btnCredSave").onclick = async () => {
-  const u = $("credUser").value.trim();
-  const p = $("credPass").value;
-  if (!u || !p) { $("credSaveMsg").textContent = "账号和密码都要填"; return; }
-  $("btnCredSave").disabled = true;
-  try {
-    const r = await fetch("/api/login/credentials", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: u, password: p })
-    });
-    const j = await r.json();
-    $("credSaveMsg").textContent = j.message || (j.ok ? "已保存" : "保存失败");
-    if (j.ok) {
-      $("credPass").value = "";
-      if (j.username_masked) $("credCurrent").textContent = j.username_masked;
-    }
-  } catch (e) {
-    $("credSaveMsg").textContent = "保存请求失败：" + e;
-  } finally {
-    $("btnCredSave").disabled = false;
-  }
-};
-
-$("reviewCall").onclick = () => $("reviewCall").select();
-
-$("btnResetVerify").onclick = async () => {
-  $("btnResetVerify").disabled = true;
-  try {
-    const r = await fetch("/api/login/reset-verify", { method: "POST" });
-    const j = await r.json();
-    $("resetMsg").textContent = j.ok
-      ? "已重置，重新点「登录 / 重新登录」生成新的一行验证命令" : "重置失败";
-    if (j.ok) {
-      if (j.username_masked) $("credCurrent").textContent = j.username_masked;
-      $("verifyBox").style.display = "none";
-    }
-  } catch (e) {
-    $("resetMsg").textContent = "重置请求失败：" + e;
-  } finally {
-    $("btnResetVerify").disabled = false;
-  }
-};
-
-$("btnCredit").onclick = async () => {
-  const key = $("creditKey").value.trim();
-  if (!key) { $("creditMsg").textContent = "先粘贴 creditkey"; return; }
-  $("btnCredit").disabled = true;
-  try {
-    const r = await fetch("/api/login/creditkey", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ credit_key: key })
-    });
-    const j = await r.json();
-    $("creditMsg").textContent = j.message || (j.ok ? "已保存" : "保存失败");
-    if (j.ok && j.username_switched) {
-      $("creditMsg").textContent += "（用户名已自动切换为 +86 形式）";
-    }
-  } catch (e) {
-    $("creditMsg").textContent = "保存请求失败：" + e;
-  } finally {
-    $("btnCredit").disabled = false;
-  }
-};
-
 async function checkStatus() {
   try {
     const r = await fetch("/api/login/status");
-    showStatus(await r.json());
+    const j = await r.json();
+    $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
+    $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
+    if (j.logged_in) stopQr();
+    return j.logged_in;
   } catch (e) {
     $("loginText").textContent = "状态检查失败：" + e;
+    return false;
   }
 }
 
-$("btnLogin").onclick = async () => {
-  $("btnLogin").disabled = true;
-  $("loginText").textContent = "正在登录…";
+let qrObjectUrl = null;
+let qrLoading = false;
+async function loadQr() {
+  if (qrLoading) return;  // 上一张还没回来就不重复请求（服务端是串行处理的）
+  qrLoading = true;
   try {
-    const r = await fetch("/api/login", { method: "POST" });
-    showStatus(await r.json());
+    const r = await fetch("/api/login/qr?t=" + Date.now());
+    if (!r.ok) {
+      let msg = "HTTP " + r.status;
+      try { const j = await r.json(); if (j.message) msg = j.message; } catch (e) {}
+      $("qrMsg").textContent = msg + "（可把这行发给我排查）";
+      return;
+    }
+    const blob = await r.blob();
+    if (qrObjectUrl) URL.revokeObjectURL(qrObjectUrl);
+    qrObjectUrl = URL.createObjectURL(blob);
+    $("qrImg").src = qrObjectUrl;
+    $("qrMsg").textContent = "";
   } catch (e) {
-    $("loginText").textContent = "登录请求失败：" + e;
+    $("qrMsg").textContent = "二维码请求失败：" + e;
   } finally {
-    $("btnLogin").disabled = false;
+    qrLoading = false;
   }
-};
+}
+
+function startQr() {
+  $("qrBox").style.display = "block";
+  loadQr();
+  stopQrTimers();
+  qrTimer = setInterval(loadQr, 40000);
+  statusTimer = setInterval(checkStatus, 5000);
+}
+function stopQrTimers() {
+  if (qrTimer) clearInterval(qrTimer);
+  if (statusTimer) clearInterval(statusTimer);
+  qrTimer = statusTimer = null;
+}
+function stopQr() {
+  stopQrTimers();
+  $("qrBox").style.display = "none";
+}
+
+$("btnLogin").onclick = startQr;
 $("btnStatus").onclick = checkStatus;
+$("btnQrRefresh").onclick = async () => {
+  await fetch("/api/login/refresh", { method: "POST" });
+  loadQr();
+};
 
 $("btnGo").onclick = async () => {
   const input = $("inp").value.trim();
@@ -396,6 +300,7 @@ $("btnGo").onclick = async () => {
       log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」");
     } else {
       log("✘ 转存失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
+      if (j.screenshot) log("调试截图：" + j.screenshot);
     }
   } catch (e) {
     log("✘ 请求失败：" + e);
