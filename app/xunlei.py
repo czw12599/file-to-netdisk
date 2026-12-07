@@ -400,16 +400,24 @@ class XunleiClient:
                 await page.goto(PAN_URL, wait_until="domcontentloaded")
             req = await req_info.value
             headers = await req.all_headers()
-            keep = {
-                k: v for k, v in headers.items()
-                if k.lower() not in (
-                    "host", "connection", "content-length",
-                    "accept-encoding", "cookie",
-                )
-            }
-            return req.url, keep
+            return req.url, self._api_headers(headers)
         except Exception:
             return None
+
+    @staticmethod
+    def _api_headers(headers: dict) -> dict:
+        """从截获的请求头里挑 fetch 能用的鉴权头。
+
+        all_headers() 会带上 HTTP/2 伪造头（:authority 等）和浏览器托管头，
+        原样塞给 fetch 会报 “Invalid name”。接口真正需要的只有
+        authorization 和 x- 开头的几个头（captcha token、device id 等）。
+        """
+        keep = {}
+        for k, v in headers.items():
+            lk = k.lower()
+            if lk == "authorization" or lk.startswith("x-"):
+                keep[k] = v
+        return keep
 
     async def _api_list_children(
         self, page: Page, url_tpl: str, headers: dict, parent_id: str,
@@ -438,6 +446,40 @@ class XunleiClient:
             query["page_token"] = token
         return items
 
+    async def _list_folders_via_api(
+        self, page: Page, captured, path: list[str],
+    ) -> dict:
+        """按文件夹名逐级下钻接口目录，返回目标层的子文件夹。"""
+        url_tpl, headers = captured
+        parent_id = ""
+        children: list[dict] = []
+        for depth, seg in enumerate(path + [None]):
+            children = await self._api_list_children(
+                page, url_tpl, headers, parent_id)
+            if seg is None:
+                break
+            nxt = next(
+                (f for f in children
+                 if f.get("kind") == "drive#folder"
+                 and f.get("name") == seg),
+                None,
+            )
+            if nxt is None:
+                raise XunleiError(
+                    f"网盘里找不到文件夹：{'/'.join(path[:depth + 1])}",
+                    step="folders")
+            parent_id = str(nxt.get("id") or "")
+        names = [
+            str(f.get("name"))
+            for f in children
+            if f.get("kind") == "drive#folder" and f.get("name")
+        ]
+        return {
+            "ok": True,
+            "path": path,
+            "folders": [{"name": n} for n in names],
+        }
+
     async def list_folders(self, path: list[str]) -> dict:
         """列出网盘里某个路径下的文件夹（path 是逐级文件夹名）。
 
@@ -452,35 +494,13 @@ class XunleiClient:
                 raise XunleiError(
                     f"未登录迅雷网盘（{detail}），请先扫码登录。", step="login")
             if captured is not None:
-                url_tpl, headers = captured
-                parent_id = ""
-                children: list[dict] = []
-                for depth, seg in enumerate(path + [None]):
-                    children = await self._api_list_children(
-                        page, url_tpl, headers, parent_id)
-                    if seg is None:
-                        break
-                    nxt = next(
-                        (f for f in children
-                         if f.get("kind") == "drive#folder"
-                         and f.get("name") == seg),
-                        None,
-                    )
-                    if nxt is None:
-                        raise XunleiError(
-                            f"网盘里找不到文件夹：{'/'.join(path[:depth + 1])}",
-                            step="folders")
-                    parent_id = str(nxt.get("id") or "")
-                names = [
-                    str(f.get("name"))
-                    for f in children
-                    if f.get("kind") == "drive#folder" and f.get("name")
-                ]
-                return {
-                    "ok": True,
-                    "path": path,
-                    "folders": [{"name": n} for n in names],
-                }
+                try:
+                    return await self._list_folders_via_api(
+                        page, captured, path)
+                except XunleiError:
+                    raise
+                except Exception:
+                    pass  # 接口调用异常时退回下面的 DOM 兜底
             # 兜底：DOM 抓取（先进目录再抓当前层）
             for seg in path:
                 await self._enter_folder(page, seg)

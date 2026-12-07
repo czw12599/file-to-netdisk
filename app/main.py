@@ -34,7 +34,8 @@ app = FastAPI(title="文件一键转成网盘", lifespan=lifespan)
 # 用来确认飞牛上跑的是不是最新版。
 # 1.0.0 首版（扫码登录）→ 1.1.0 扫码角标点击修复 → 1.2.0 文件夹点选
 # → 1.3.0 文件夹列表改走网盘文件接口（根目录/子目录都能列全）
-APP_VERSION = "1.3.0"
+# → 1.3.1 修复接口请求头带 HTTP/2 伪造头导致 fetch 报 Invalid name
+APP_VERSION = "1.3.1"
 
 
 @app.get("/api/health")
