@@ -26,7 +26,7 @@ PAN_URL = config.XUNLEI_PAN_URL
 
 # ---- 页面文案候选（按优先级依次尝试，改版时改这里） ----
 ADD_BUTTON_TEXTS = ["云添加", "添加链接", "添加离线任务", "新建任务", "离线下载"]
-CONFIRM_TEXTS = ["确定", "添加", "开始下载", "立即添加", "确认"]
+CONFIRM_TEXTS = ["确定", "开始下载", "立即下载", "立即添加", "确认", "提交", "保存"]
 SUCCESS_TEXTS = ["添加成功", "创建成功", "已添加", "任务已创建"]
 LOGIN_TEXTS = ["登录", "立即登录", "扫码登录"]
 FAIL_TEXTS = ["添加失败", "链接无效", "无法下载", "包含违规内容"]
@@ -36,6 +36,7 @@ LOGGED_IN_SELECTORS = [
     '[class*="file-list"]',
     '[class*="avatar"]',
     "text=我的网盘",
+    "text=传输列表",
     "text=云添加",
     "text=新建",
 ]
@@ -545,6 +546,133 @@ class XunleiClient:
             screenshot=shot,
         )
 
+    async def _try_click_texts(
+        self, page: Page, texts: list[str], exact: bool = False,
+    ) -> str | None:
+        """依次尝试点击文案候选，点中返回文案，全部失败返回 None（不抛错）。"""
+        for text in texts:
+            locators = (
+                page.get_by_role("button", name=text, exact=exact),
+                page.get_by_text(text, exact=exact),
+            )
+            for locator in locators:
+                try:
+                    el = locator.first
+                    if await el.is_visible(timeout=1000):
+                        await el.click()
+                        return text
+                except Exception:
+                    continue
+        return None
+
+    # 判断一个输入框是不是弹窗里的链接输入框（JS 在元素上执行）：
+    # 向上找 8 层祖先，class 含 dialog/modal/popup/drawer 即算在弹窗里
+    _IN_DIALOG_JS = r"""
+    (e) => {
+      let n = e;
+      for (let i = 0; i < 8 && n; i++) {
+        const c = String(n.className || '');
+        if (/dialog|modal|popup|drawer|layer/i.test(c)) return true;
+        n = n.parentElement;
+      }
+      return false;
+    }
+    """
+
+    async def _find_link_input(self, page: Page):
+        """找离线任务弹窗里的链接输入框，找不到返回 None。
+
+        关键排除：页面右上角常驻的「搜索我的文件」输入框永远可见，
+        绝不能把它当成链接框（早期版本会把磁力填进搜索框）。
+        判定：textarea 优先；文本 input 必须 placeholder 带链接类
+        提示词，或位于 dialog/modal 类容器内。
+        """
+        for sel in ("textarea", "input[type='url']",
+                    "input[type='text']", "input:not([type])"):
+            try:
+                els = page.locator(sel)
+                for i in range(await els.count()):
+                    el = els.nth(i)
+                    try:
+                        if not await el.is_visible(timeout=400):
+                            continue
+                        ph = (await el.get_attribute("placeholder")) or ""
+                        if "搜索" in ph:
+                            continue
+                        if sel == "textarea":
+                            return el
+                        if any(k in ph for k in
+                               ("链接", "地址", "磁力", "http", "magnet")):
+                            return el
+                        if await el.evaluate(self._IN_DIALOG_JS):
+                            return el
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        return None
+
+    async def _input_visible(self, page: Page) -> bool:
+        """弹窗里的链接输入框是否已经出现。"""
+        return await self._find_link_input(page) is not None
+
+    async def _open_add_dialog(self, page: Page) -> None:
+        """打开「添加离线任务」弹窗。
+
+        现行版网盘界面（2026-12-07 用户发来的实拍截图确认）：
+        文件列表左上方是蓝色「＋ 添加」按钮，旁边是「传输列表」，
+        旧版的「云添加」按钮已不存在。点「添加」后通常先弹出
+        下拉菜单，再点其中的离线/链接入口才出输入框弹窗。
+        """
+        if await self._try_click_texts(page, ADD_BUTTON_TEXTS):
+            await page.wait_for_timeout(1500)
+            if await self._input_visible(page):
+                return
+        clicked = await self._try_click_texts(page, ["添加"], exact=True)
+        if clicked:
+            await page.wait_for_timeout(1200)
+            if await self._input_visible(page):
+                return  # 点「添加」直接弹出了输入框
+            # 下拉菜单里再点离线任务入口（菜单渲染慢，最多试 3 轮）
+            menu_texts = [
+                "添加链接", "离线下载", "云添加", "添加离线任务",
+                "新建离线任务", "离线任务", "新建任务", "BT任务",
+            ]
+            for _ in range(3):
+                if await self._try_click_texts(page, menu_texts):
+                    await page.wait_for_timeout(1500)
+                    if await self._input_visible(page):
+                        return
+                    break
+                await page.wait_for_timeout(1000)
+            if await self._input_visible(page):
+                return
+        # 失败时把页面上可见的短文本一并带回日志，下次照着真实菜单改文案
+        seen = ""
+        try:
+            texts = await page.evaluate(r"""
+            () => {
+              const out = [];
+              for (const el of document.querySelectorAll('*')) {
+                if (el.childElementCount) continue;
+                const t = (el.textContent || '').trim();
+                if (!t || t.length > 20) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) out.push(t);
+              }
+              return [...new Set(out)].slice(0, 60);
+            }
+            """)
+            seen = "；页面可见文案：" + " / ".join(texts or [])
+        except Exception:
+            pass
+        shot = await self._debug_shot(page, "open-add-dialog")
+        raise XunleiError(
+            f"找不到「添加」按钮或离线任务入口，已保存页面截图：{shot}{seen}",
+            step="open-add-dialog",
+            screenshot=shot,
+        )
+
     async def _enter_folder(self, page: Page, folder: str) -> None:
         try:
             el = page.get_by_text(folder, exact=True).first
@@ -562,18 +690,17 @@ class XunleiClient:
         )
 
     async def _fill_magnet(self, page: Page, magnet: str) -> bool:
-        """在弹窗里找输入框填入磁力链接：先 textarea，再文本 input。"""
-        for sel in ("textarea", "input[type='text']", "input:not([type])"):
-            try:
-                els = page.locator(sel)
-                count = await els.count()
-                for i in range(count):
-                    el = els.nth(i)
-                    if await el.is_visible(timeout=800):
-                        await el.fill(magnet)
-                        return True
-            except Exception:
-                continue
+        """把磁力链接填进弹窗的链接输入框（排除常驻搜索框）。"""
+        for _ in range(3):  # 弹窗渲染可能稍慢，重试几次
+            el = await self._find_link_input(page)
+            if el is not None:
+                try:
+                    await el.click()
+                    await el.fill(magnet)
+                    return True
+                except Exception:
+                    pass
+            await page.wait_for_timeout(1000)
         return False
 
     async def _read_result(self, page: Page) -> str:
@@ -632,9 +759,7 @@ class XunleiClient:
             for seg in segments:
                 await self._enter_folder(page, seg)
 
-            await self._click_first_text(
-                page, ADD_BUTTON_TEXTS, "open-add-dialog")
-            await page.wait_for_timeout(1500)
+            await self._open_add_dialog(page)
 
             if not await self._fill_magnet(page, magnet):
                 shot = await self._debug_shot(page, "fill-magnet")
