@@ -65,10 +65,12 @@ http://<服务器IP>:7280
 **短信验证**（首次登录的正常流程，与 OpenList 文档一致）：
 验证页面链接单独打开是空白的（迅雷那边的问题），只能走控制台
 流程。页面会给出一整行 `reviewCb(...)` 命令：整行复制 → 打开
-[i.xunlei.com](https://i.xunlei.com) 按 Ctrl+Shift+J 进控制台
-粘贴回车 → 页面跳转短信验证，完成後在控制台找到输出的
-`creditkey` → 回本页粘贴保存（程序会自动把用户名切换为 `+86`
-形式）→ 再点一次「登录 / 重新登录」。注意不要短时间内反复
+[i.xunlei.com/xlcaptcha/android.html](https://i.xunlei.com/xlcaptcha/android.html)
+（reviewCb 只在这个页面里有，不是迅雷首页）按 Ctrl+Shift+J
+进控制台粘贴回车 → 页面出现短信验证框，完成後在控制台找
+`VERTIFY_SUCC_FUNC` 那一行输出的 `creditkey` → 回本页粘贴保存
+（程序会自动把用户名切换为 `+86` 形式）→ 再点一次
+「登录 / 重新登录」。注意不要短时间内反复
 登录/验证，迅雷会临时限制；反复失败时点页面上的「重置验证
 状态」清掉旧 creditkey、把用户名切回裸号，再重新生成。
 
