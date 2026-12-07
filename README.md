@@ -47,23 +47,20 @@ http://<服务器IP>:7280
 
 ## 首次使用：配置账号密码登录
 
-1. 编辑服务器上的 `.env`，填入迅雷账号密码（只保存在你自己的
-   服务器上，不要外传）：
+**直接在网页上操作，不用改服务器文件：**
 
-   ```ini
-   XUNLEI_USERNAME=13800000000
-   XUNLEI_PASSWORD=你的迅雷密码
-   ```
-
-   用户名是手机号时，**首次登录先填不带 `+86` 的 11 位裸号**
+1. 打开网页，在「迅雷账号」卡片里填迅雷账号和密码，点
+   「保存账号密码」。账号密码只存放在本机
+   `./data/db/xunlei_token.json`（权限 600），不会发到别处；
+2. 用户名是手机号时，**首次登录先填不带 `+86` 的 11 位裸号**
    （这是 OpenList 官方文档的规则：获取验证码之前不带区号，
-   验证完成后才用 `+86` 形式）；邮箱、用户名也可以直接填。
-2. 重启容器让配置生效（重跑一键安装命令，或
-   `docker compose up -d`）；
-3. 打开网页，点「登录 / 重新登录」。首次登录一般会先触发短信
-   验证（见下），完成后状态变为「已登录」即可开始转存。
-   登录 token 保存在 `./data/db/xunlei_token.json`，
-   容器重启、升级都不用重新登录。
+   验证完成后程序会自动切换成 `+86` 形式）；邮箱、用户名也可以；
+3. 点「登录 / 重新登录」。首次登录一般会先触发短信验证（见下），
+   完成后状态变为「已登录」即可开始转存。登录 token 同样保存在
+   `xunlei_token.json` 里，容器重启、升级都不用重新登录。
+
+也可以用 `.env` 配置账号密码（`XUNLEI_USERNAME` /
+`XUNLEI_PASSWORD`，改后需重启容器）；网页保存的优先于 `.env`。
 
 **短信验证**（首次登录的正常流程，与 OpenList 文档一致）：
 页面会显示一段验证数据，按页面步骤操作：复制验证数据 → 打开
@@ -85,8 +82,8 @@ http://<服务器IP>:7280
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `7280` | 服务端口 |
-| `XUNLEI_USERNAME` | 空 | 迅雷账号：手机号（首次登录用不带 +86 的裸号，验证后程序自动切换 +86 形式）/ 邮箱 / 用户名 |
-| `XUNLEI_PASSWORD` | 空 | 迅雷密码，只保存在服务器的 `.env` 里 |
+| `XUNLEI_USERNAME` | 空 | 迅雷账号（可选，也可在网页里保存，网页的优先）：手机号（首次登录用不带 +86 的裸号，验证后程序自动切换 +86 形式）/ 邮箱 / 用户名 |
+| `XUNLEI_PASSWORD` | 空 | 迅雷密码（可选，同上） |
 | `XUNLEI_CREDIT_KEY` | 空 | 信任密钥，一般留空（短信验证的 creditkey 在网页界面粘贴保存即可） |
 | `MAGNET_SEARCH_BASE` | `https://0cili.eu/search?q={query}` | 磁力搜索数据源（默认无极磁力 ØMagnet），URL 中用 `{query}` 作关键词占位符；该站域名会轮换，失效时到官方发布页 https://cili.st/ 查新域名后改这里；显式设为空则禁用搜索、只能粘贴磁力链接 |
 | `TARGET_FOLDER` | 空 | 默认目标文件夹名；界面里填的优先 |
@@ -99,7 +96,8 @@ http://<服务器IP>:7280
 | `GET /` | Web 界面 |
 | `GET /api/health` | 健康检查 |
 | `GET /api/login/status` | 登录状态：`{logged_in, configured, detail}`，触发验证时带 `need_verify` 和 `review_url` |
-| `POST /api/login` | 用 `.env` 配置的账号密码登录迅雷，返回同上结构 |
+| `POST /api/login` | 用已保存的账号密码登录迅雷，返回同上结构 |
+| `POST /api/login/credentials` | 在网页保存迅雷账号密码：`{"username": "...", "password": "..."}`，只存本机、优先于 .env，保存后旧登录态作废 |
 | `POST /api/login/creditkey` | 保存短信验证的 creditkey：`{"credit_key": "..."}`，并自动把用户名切换为 +86 形式 |
 | `POST /api/transfer` | 一键转存，请求体 `{"input": "番号/关键词/磁力链接", "folder": "目标文件夹（可空）"}`；返回 `{ok, stage, message, magnet, name, folder}`，`ok=false` 时看 `stage`（`resolve` = 解析阶段，`config` = 未配置账号，`login` = 登录失败，`verify` = 需要验证，其余为接口调用阶段）和 `message` |
 | `GET /api/history` | 最近转存记录（本地数据库），`?limit=` 条数，默认 20 |
