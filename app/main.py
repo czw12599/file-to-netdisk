@@ -53,7 +53,8 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 #         逻辑无用武之地且曾误伤主列表）：搜索挑一条 → 直接转存
 # → 1.9.0 搜索结果加勾选：可多选结果后点「转存所选」逐条批量转存
 #         （顺带修复 1.8.0 误删的 showResults 函数）
-APP_VERSION = "1.9.0"
+# → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
+APP_VERSION = "1.9.1"
 
 
 @app.get("/api/health")
@@ -244,7 +245,7 @@ HTML_PAGE = """<!DOCTYPE html>
     border-radius: 8px; background: #fff; }
   #log { background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 12px;
     font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
-    min-height: 120px; white-space: pre-wrap; word-break: break-all; }
+    height: 150px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
   .hint { color: #888; font-size: 13px; margin-top: 8px; }
   #crumbs { font-size: 14px; margin: 6px 0; }
   #crumbs a { color: #2f7cf6; cursor: pointer; }
