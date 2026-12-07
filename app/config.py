@@ -15,6 +15,21 @@ DEBUG_DIR = DATA_DIR / "debug"
 DB_DIR = DATA_DIR / "db"
 DB_PATH = DB_DIR / "transfers.db"
 
+# 迅雷登录 token 文件：登录成功后 access/refresh token 存这里，
+# 容器重启不用重新登录，过期自动刷新
+TOKEN_PATH = DB_DIR / "xunlei_token.json"
+
+# 迅雷账号密码：只从环境变量读（写在服务器自己的 .env 里），
+# 不经过网页表单、不进数据库。用户名是手机号，建议带 +86，
+# 例如 +8613800000000（与 OpenList 迅雷驱动的填法一致）。
+XUNLEI_USERNAME = os.getenv("XUNLEI_USERNAME", "").strip()
+XUNLEI_PASSWORD = os.getenv("XUNLEI_PASSWORD", "")
+
+# 信任密钥：一般留空。首次登录触发短信验证时，程序会把验证数据
+# 里的 creditkey 自动存进 token 文件、验证完点「重新登录」即可；
+# 只有自动保存失效时才需要手动把 creditkey 填到这里。
+XUNLEI_CREDIT_KEY = os.getenv("XUNLEI_CREDIT_KEY", "").strip()
+
 # 磁力搜索数据源基址，URL 中用 {query} 作为关键词占位符。
 # 默认使用无极磁力（ØMagnet）：搜索页 → 挑文件最大的结果进详情页 → 提取 magnet。
 # 该站域名会轮换，失效时到官方发布页 https://cili.st/ 查最新域名，
@@ -28,10 +43,3 @@ MAGNET_SEARCH_BASE = os.getenv(
 # 默认目标文件夹（网盘内的文件夹名）；留空表示根目录。
 # 界面里填写的目标文件夹优先于此默认值。
 TARGET_FOLDER = os.getenv("TARGET_FOLDER", "").strip()
-
-# 是否以无头模式运行 Chromium。扫码登录用的是页面截图，无头模式即可；
-# 本地调试想看浏览器界面时可设为 false（需要图形环境）。
-HEADLESS = os.getenv("HEADLESS", "true").lower() not in ("0", "false", "no")
-
-# 迅雷网盘网址，一般不用改
-XUNLEI_PAN_URL = os.getenv("XUNLEI_PAN_URL", "https://pan.xunlei.com/")

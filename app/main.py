@@ -4,8 +4,7 @@
   GET  /                    中文 Web 界面
   GET  /api/health          健康检查
   GET  /api/login/status    迅雷登录状态
-  GET  /api/login/qr        登录二维码截图（PNG）
-  POST /api/login/refresh   刷新登录二维码
+  POST /api/login           用 .env 里配置的账号密码登录迅雷
   POST /api/transfer        一键转存 {input, folder}
   GET  /api/history         最近转存记录（本地数据库）
 """
@@ -13,7 +12,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from . import config, db
@@ -40,29 +39,16 @@ async def health() -> dict:
 async def login_status() -> dict:
     try:
         return await client.login_status()
-    except Exception as exc:  # 浏览器启动失败等
-        return {"logged_in": False, "detail": f"检查失败：{exc}", "url": ""}
+    except Exception as exc:  # 网络失败等
+        return {"logged_in": False, "detail": f"检查失败：{exc}"}
 
 
-@app.get("/api/login/qr")
-async def login_qr() -> Response:
+@app.post("/api/login")
+async def login() -> dict:
     try:
-        png = await client.login_qr_png()
-    except Exception as exc:  # 浏览器启动失败、页面打不开等，返回明确错误
-        return JSONResponse(
-            status_code=502,
-            content={"ok": False, "message": f"二维码获取失败：{exc}"},
-        )
-    return Response(
-        content=png,
-        media_type="image/png",
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-@app.post("/api/login/refresh")
-async def login_refresh() -> dict:
-    return await client.login_refresh()
+        return await client.login()
+    except Exception as exc:
+        return {"logged_in": False, "detail": f"登录失败：{exc}"}
 
 
 class TransferIn(BaseModel):
@@ -85,7 +71,7 @@ async def transfer(body: TransferIn) -> dict:
 
     # 第二步：在迅雷网盘里提交离线任务
     try:
-        result = await client.add_offline_task(magnet, folder)
+        result = await client.add_offline_task(magnet, folder, name)
     except XunleiError as exc:
         db.record_transfer(
             body.input, magnet, name, folder, False, exc.step or "xunlei", str(exc)
@@ -94,7 +80,6 @@ async def transfer(body: TransferIn) -> dict:
             "ok": False,
             "stage": exc.step or "xunlei",
             "message": str(exc),
-            "screenshot": exc.screenshot,
             "magnet": magnet,
         }
     db.record_transfer(
@@ -150,9 +135,6 @@ HTML_PAGE = """<!DOCTYPE html>
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
     background: #c0392b; vertical-align: middle; margin-right: 6px; }
   .dot.on { background: #27ae60; }
-  #qrBox { display: none; margin-top: 12px; text-align: center; }
-  #qrBox img { max-width: 320px; width: 100%; border: 1px solid #e3e7eb;
-    border-radius: 8px; background: #fff; }
   #log { background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 12px;
     font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
     min-height: 120px; white-space: pre-wrap; word-break: break-all; }
@@ -168,16 +150,13 @@ HTML_PAGE = """<!DOCTYPE html>
     <h2>迅雷账号</h2>
     <div><span class="dot" id="loginDot"></span><span id="loginText">正在检查登录状态…</span></div>
     <div style="margin-top:12px">
-      <button class="ghost" id="btnLogin">登录迅雷（扫码）</button>
+      <button class="ghost" id="btnLogin">登录 / 重新登录</button>
       <button class="ghost" id="btnStatus">刷新状态</button>
     </div>
-    <div id="qrBox">
-      <p class="hint">用迅雷 App 扫一扫下面的二维码登录（首次出图较慢，约 40 秒自动刷新一次）</p>
-      <p class="hint" id="qrMsg" style="color:#c0392b"></p>
-      <img id="qrImg" alt="登录二维码">
-      <div style="margin-top:10px">
-        <button class="ghost" id="btnQrRefresh">刷新二维码</button>
-      </div>
+    <p class="hint">账号密码登录（与 OpenList 迅雷驱动相同的接口方式，不再扫码）：在服务器的 .env 里填写 XUNLEI_USERNAME（手机号，建议带 +86）和 XUNLEI_PASSWORD，重启容器后点「登录 / 重新登录」。登录态保存在本地，过期自动刷新。</p>
+    <div id="verifyBox" style="display:none; margin-top:10px">
+      <p class="hint" style="color:#c0392b">本次登录触发了迅雷安全验证，请先完成验证，再点一次「登录 / 重新登录」：</p>
+      <p><a id="verifyLink" href="#" target="_blank" rel="noopener">打开验证页面</a></p>
     </div>
   </div>
 
@@ -209,7 +188,6 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 const $ = (id) => document.getElementById(id);
-let qrTimer = null, statusTimer = null;
 
 function log(msg) {
   const el = $("log");
@@ -218,68 +196,39 @@ function log(msg) {
   el.scrollTop = el.scrollHeight;
 }
 
+function showStatus(j) {
+  $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
+  $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
+  if (j.need_verify && j.review_url) {
+    $("verifyLink").href = j.review_url;
+    $("verifyBox").style.display = "block";
+  } else if (j.logged_in) {
+    $("verifyBox").style.display = "none";
+  }
+}
+
 async function checkStatus() {
   try {
     const r = await fetch("/api/login/status");
-    const j = await r.json();
-    $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
-    $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
-    if (j.logged_in) stopQr();
-    return j.logged_in;
+    showStatus(await r.json());
   } catch (e) {
     $("loginText").textContent = "状态检查失败：" + e;
-    return false;
   }
 }
 
-let qrObjectUrl = null;
-let qrLoading = false;
-async function loadQr() {
-  if (qrLoading) return;  // 上一张还没回来就不重复请求（服务端是串行处理的）
-  qrLoading = true;
+$("btnLogin").onclick = async () => {
+  $("btnLogin").disabled = true;
+  $("loginText").textContent = "正在登录…";
   try {
-    const r = await fetch("/api/login/qr?t=" + Date.now());
-    if (!r.ok) {
-      let msg = "HTTP " + r.status;
-      try { const j = await r.json(); if (j.message) msg = j.message; } catch (e) {}
-      $("qrMsg").textContent = msg + "（可把这行发给我排查）";
-      return;
-    }
-    const blob = await r.blob();
-    if (qrObjectUrl) URL.revokeObjectURL(qrObjectUrl);
-    qrObjectUrl = URL.createObjectURL(blob);
-    $("qrImg").src = qrObjectUrl;
-    $("qrMsg").textContent = "";
+    const r = await fetch("/api/login", { method: "POST" });
+    showStatus(await r.json());
   } catch (e) {
-    $("qrMsg").textContent = "二维码请求失败：" + e;
+    $("loginText").textContent = "登录请求失败：" + e;
   } finally {
-    qrLoading = false;
+    $("btnLogin").disabled = false;
   }
-}
-
-function startQr() {
-  $("qrBox").style.display = "block";
-  loadQr();
-  stopQrTimers();
-  qrTimer = setInterval(loadQr, 40000);
-  statusTimer = setInterval(checkStatus, 5000);
-}
-function stopQrTimers() {
-  if (qrTimer) clearInterval(qrTimer);
-  if (statusTimer) clearInterval(statusTimer);
-  qrTimer = statusTimer = null;
-}
-function stopQr() {
-  stopQrTimers();
-  $("qrBox").style.display = "none";
-}
-
-$("btnLogin").onclick = startQr;
-$("btnStatus").onclick = checkStatus;
-$("btnQrRefresh").onclick = async () => {
-  await fetch("/api/login/refresh", { method: "POST" });
-  loadQr();
 };
+$("btnStatus").onclick = checkStatus;
 
 $("btnGo").onclick = async () => {
   const input = $("inp").value.trim();
@@ -300,7 +249,6 @@ $("btnGo").onclick = async () => {
       log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」");
     } else {
       log("✘ 转存失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
-      if (j.screenshot) log("调试截图：" + j.screenshot);
     }
   } catch (e) {
     log("✘ 请求失败：" + e);
