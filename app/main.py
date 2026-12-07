@@ -30,10 +30,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="文件一键转成网盘", lifespan=lifespan)
 
+# 界面版本号：每次发新版手动 +1，页面标题旁和 /api/health 都会显示，
+# 用来确认飞牛上跑的是不是最新版。
+# 1.0.0 首版（扫码登录）→ 1.1.0 扫码角标点击修复 → 1.2.0 文件夹点选
+APP_VERSION = "1.2.0"
+
 
 @app.get("/api/health")
 async def health() -> dict:
-    return {"ok": True}
+    return {"ok": True, "version": APP_VERSION}
 
 
 @app.get("/api/login/status")
@@ -141,7 +146,7 @@ async def history(limit: int = 20) -> dict:
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> str:
-    return HTML_PAGE
+    return HTML_PAGE.replace("__APP_VERSION__", APP_VERSION)
 
 
 HTML_PAGE = """<!DOCTYPE html>
@@ -156,6 +161,8 @@ HTML_PAGE = """<!DOCTYPE html>
          background: #f4f6f8; color: #222; }
   .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
   h1 { font-size: 24px; margin: 8px 0 4px; }
+  .ver { font-size: 13px; color: #fff; background: #2f7cf6; border-radius: 6px;
+    padding: 2px 8px; vertical-align: middle; margin-left: 6px; }
   .sub { color: #666; font-size: 14px; margin-bottom: 20px; }
   .card { background: #fff; border: 1px solid #e3e7eb; border-radius: 10px;
           padding: 18px; margin-bottom: 16px; }
@@ -191,7 +198,7 @@ HTML_PAGE = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>文件一键转成网盘</h1>
+  <h1>文件一键转成网盘<span class="ver">v__APP_VERSION__</span></h1>
   <div class="sub">输入番号 / 关键词或直接粘贴磁力链接，一键转存到迅雷网盘。</div>
 
   <div class="card">
