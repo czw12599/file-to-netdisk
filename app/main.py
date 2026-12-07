@@ -13,7 +13,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import config, db
@@ -46,7 +46,13 @@ async def login_status() -> dict:
 
 @app.get("/api/login/qr")
 async def login_qr() -> Response:
-    png = await client.login_qr_png()
+    try:
+        png = await client.login_qr_png()
+    except Exception as exc:  # 浏览器启动失败、页面打不开等，返回明确错误
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "message": f"二维码获取失败：{exc}"},
+        )
     return Response(
         content=png,
         media_type="image/png",
@@ -167,6 +173,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
     <div id="qrBox">
       <p class="hint">用迅雷 App 扫一扫下面的二维码登录（截图约 25 秒自动刷新一次）</p>
+      <p class="hint" id="qrMsg" style="color:#c0392b"></p>
       <img id="qrImg" alt="登录二维码">
       <div style="margin-top:10px">
         <button class="ghost" id="btnQrRefresh">刷新二维码</button>
@@ -225,7 +232,25 @@ async function checkStatus() {
   }
 }
 
-function loadQr() { $("qrImg").src = "/api/login/qr?t=" + Date.now(); }
+let qrObjectUrl = null;
+async function loadQr() {
+  try {
+    const r = await fetch("/api/login/qr?t=" + Date.now());
+    if (!r.ok) {
+      let msg = "HTTP " + r.status;
+      try { const j = await r.json(); if (j.message) msg = j.message; } catch (e) {}
+      $("qrMsg").textContent = msg + "（可把这行发给我排查）";
+      return;
+    }
+    const blob = await r.blob();
+    if (qrObjectUrl) URL.revokeObjectURL(qrObjectUrl);
+    qrObjectUrl = URL.createObjectURL(blob);
+    $("qrImg").src = qrObjectUrl;
+    $("qrMsg").textContent = "";
+  } catch (e) {
+    $("qrMsg").textContent = "二维码请求失败：" + e;
+  }
+}
 
 function startQr() {
   $("qrBox").style.display = "block";
