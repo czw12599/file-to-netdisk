@@ -23,12 +23,15 @@ fi
 echo "==> 准备代码到 $DIR ..."
 MIRROR_REPO="https://ghfast.top/$REPO_URL"
 if [ -d "$DIR/.git" ]; then
-  if ! git -C "$DIR" pull --ff-only; then
-    echo "直连 GitHub 失败，改走国内镜像 ghfast.top 重试 ..."
-    git -C "$DIR" pull "$MIRROR_REPO" main
+  # 优先走国内镜像 ghfast.top，失败再直连 GitHub
+  if ! git -C "$DIR" pull "$MIRROR_REPO" main; then
+    echo "国内镜像拉取失败，改直连 GitHub 重试 ..."
+    git -C "$DIR" pull --ff-only
   fi
+elif git clone "$MIRROR_REPO" "$DIR"; then
+  git -C "$DIR" remote set-url origin "$REPO_URL"
 else
-  git clone "$REPO_URL" "$DIR" || git clone "$MIRROR_REPO" "$DIR"
+  git clone "$REPO_URL" "$DIR"
 fi
 cd "$DIR"
 
