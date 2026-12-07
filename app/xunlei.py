@@ -83,6 +83,12 @@ class XunleiClient:
                 headless=config.HEADLESS,
                 viewport={"width": 1440, "height": 900},
                 locale="zh-CN",
+                # 容器环境稳定性：无沙箱、不用 /dev/shm（Docker 默认 shm 太小）、关 GPU
+                args=[
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                ],
             )
         self._page = (
             self._ctx.pages[0] if self._ctx.pages
@@ -136,8 +142,14 @@ class XunleiClient:
     async def login_status(self) -> dict:
         async with self._lock:
             page = await self._ensure_page()
-            await page.goto(PAN_URL, wait_until="domcontentloaded")
-            await page.wait_for_timeout(2500)
+            # 已停在登录相关页面时不要重新导航，否则会把用户正在扫的
+            # 二维码页面刷掉（前端每 5 秒轮询一次状态）
+            on_login_page = (
+                "login" in page.url or "account.xunlei.com" in page.url
+            )
+            if not on_login_page:
+                await page.goto(PAN_URL, wait_until="domcontentloaded")
+                await page.wait_for_timeout(2500)
             logged_in, detail = await self._detect_login(page)
             return {
                 "logged_in": logged_in,
@@ -148,6 +160,10 @@ class XunleiClient:
     async def _goto_login(self, page: Page) -> bool:
         """打开网盘并进入登录界面；返回是否已经登录。"""
         await page.goto(PAN_URL, wait_until="domcontentloaded")
+        try:
+            await page.wait_for_load_state("networkidle", timeout=8000)
+        except Exception:
+            pass
         await page.wait_for_timeout(2000)
         logged_in, _ = await self._detect_login(page)
         if logged_in:
@@ -165,17 +181,24 @@ class XunleiClient:
         return False
 
     async def login_qr_png(self) -> bytes:
-        """返回登录二维码截图 PNG（截不到二维码元素时返回整页截图）。"""
+        """返回登录二维码截图 PNG（截不到二维码元素时返回整页截图）。
+
+        登录框可能在 iframe 里，所以主页面和所有子 frame 都要找；
+        页面加载慢时多轮询几秒再放弃。
+        """
         async with self._lock:
             page = await self._ensure_page()
             await self._goto_login(page)
-            for sel in QR_SELECTORS:
-                try:
-                    el = page.locator(sel).first
-                    if await el.is_visible(timeout=1200):
-                        return await el.screenshot()
-                except Exception:
-                    continue
+            for _ in range(5):
+                for frame in page.frames:
+                    for sel in QR_SELECTORS:
+                        try:
+                            el = frame.locator(sel).first
+                            if await el.is_visible(timeout=600):
+                                return await el.screenshot()
+                        except Exception:
+                            continue
+                await page.wait_for_timeout(1500)
             return await page.screenshot(full_page=False)
 
     async def login_refresh(self) -> dict:
