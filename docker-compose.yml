@@ -14,10 +14,8 @@ services:
       MAGNET_SEARCH_BASE:
       # 默认目标文件夹（网盘内文件夹名），不设为根目录
       TARGET_FOLDER:
-      # 迅雷账号密码（只写名字 = 从 .env 透传，不写进本文件）
-      XUNLEI_USERNAME:
-      XUNLEI_PASSWORD:
-      XUNLEI_CREDIT_KEY:
+      HEADLESS: "${HEADLESS:-true}"
     volumes:
-      # 本地数据目录：db/transfers.db 转存记录、db/xunlei_token.json 登录 token
+      # 本地数据目录：profile 登录态（扫码登录一次长期有效）、debug 调试截图、
+      # db 数据库（db/transfers.db 转存记录）
       - ./data:/data
