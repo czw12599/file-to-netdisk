@@ -97,7 +97,9 @@ http://<服务器IP>:7280
     └── xunlei.py     # 迅雷网盘网页自动化（登录/扫码/云添加）
 ```
 
-运行数据在宿主机 `./data/` 下：`profile/` 是浏览器登录 profile，
+运行数据在宿主机数据目录下（默认 `./data/`；装在飞牛上时一键脚本会
+自动放到数据盘 `/vol2/1000/file-to-netdisk/data`，不占系统盘，也可在
+`.env` 里用 `DATA_DIR` 指定）：`profile/` 是浏览器登录 profile，
 `debug/` 是自动化卡住时保存的页面截图，`db/` 是数据库文件夹
 （`transfers.db`，存每次转存的记录）。
 

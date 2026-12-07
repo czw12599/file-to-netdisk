@@ -52,9 +52,27 @@ if [ ! -f .env ]; then
   echo "已生成 .env（默认端口 7280、默认数据源无极磁力，一般不用改）"
 fi
 
-# 预建本地数据目录：profile 登录态、debug 截图、db 数据库（转存记录）
-mkdir -p data/profile data/debug data/db
-echo "数据目录已就绪：$DIR/data（数据库文件 data/db/transfers.db）"
+# 数据目录：优先放数据盘 /vol2/1000（飞牛），不占系统盘；
+# .env 里已写 DATA_DIR 的以 .env 为准，不再改动
+if grep -q "^DATA_DIR=" .env; then
+  DATA_DIR="$(grep "^DATA_DIR=" .env | head -1 | cut -d= -f2-)"
+elif [ -d /vol2/1000 ]; then
+  DATA_DIR="/vol2/1000/file-to-netdisk/data"
+  echo "DATA_DIR=$DATA_DIR" >> .env
+  echo "数据目录设为数据盘：$DATA_DIR"
+else
+  DATA_DIR="$DIR/data"
+fi
+
+# 预建数据目录：profile 登录态、debug 截图、db 数据库（转存记录）
+mkdir -p "$DATA_DIR/profile" "$DATA_DIR/debug" "$DATA_DIR/db"
+# 旧数据还在项目 ./data 里时搬过去（保住登录态和转存记录）
+if [ "$DATA_DIR" != "$DIR/data" ] && [ -d "$DIR/data" ] \
+   && [ ! -f "$DATA_DIR/db/transfers.db" ]; then
+  cp -a "$DIR/data/." "$DATA_DIR/" 2>/dev/null || true
+  echo "已把旧数据（登录态 / 转存记录）迁移到 $DATA_DIR"
+fi
+echo "数据目录已就绪：$DATA_DIR（数据库文件 $DATA_DIR/db/transfers.db）"
 
 echo "==> 构建并启动容器（首次构建要下载 Chromium，需要几分钟）..."
 docker compose up -d --build

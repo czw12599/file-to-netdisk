@@ -16,6 +16,8 @@ services:
       TARGET_FOLDER:
       HEADLESS: "${HEADLESS:-true}"
     volumes:
-      # 本地数据目录：profile 登录态（扫码登录一次长期有效）、debug 调试截图、
-      # db 数据库（db/transfers.db 转存记录）
-      - ./data:/data
+      # 数据目录：profile 登录态（扫码登录一次长期有效）、debug 调试截图、
+      # db 数据库（db/transfers.db 转存记录）。DATA_DIR 可在 .env 里指定
+      # 绝对路径（如飞牛数据盘 /vol2/1000/file-to-netdisk/data），
+      # 不设则用项目下的 ./data
+      - ${DATA_DIR:-./data}:/data
