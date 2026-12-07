@@ -10,8 +10,9 @@
    用 UPLOAD_TYPE_URL 提交磁力离线任务。
 
 token 保存在 /data/db/xunlei_token.json，容器重启不用重新登录，
-过期自动刷新、刷新失败自动重新登录。账号密码只从环境变量
-XUNLEI_USERNAME / XUNLEI_PASSWORD 读取（服务器自己的 .env）。
+过期自动刷新、刷新失败自动重新登录。账号密码在网页上保存
+（存同一个 token 文件，只在本机）或从环境变量 XUNLEI_USERNAME /
+XUNLEI_PASSWORD 读取（服务器自己的 .env），网页保存的优先。
 
 注意：这套接口是迅雷 App 在用的接口、并非公开文档接口，迅雷调整
 接口后可能失效；这样登录可能与手机 App 互踢下线（迅雷的设备策略）。
@@ -84,6 +85,18 @@ def _action_of(method: str, url: str) -> str:
     return f"{method}:{urllib.parse.urlparse(url).path}"
 
 
+def _mask_username(username: str) -> str:
+    """账号打码展示（如 +861****7427），只用于状态接口回显。"""
+    if not username:
+        return ""
+    if "@" in username:
+        name, _, domain = username.partition("@")
+        return (name[:2] + "***@" + domain) if len(name) > 2 else ("***@" + domain)
+    if len(username) > 7:
+        return username[:4] + "****" + username[-4:]
+    return username[:2] + "****"
+
+
 class XunleiError(Exception):
     """迅雷接口调用失败。step 表示卡在哪一步。"""
 
@@ -135,6 +148,8 @@ class XunleiClient:
         self._captcha_token = ""
         self._credit_key = config.XUNLEI_CREDIT_KEY
         self._store_loaded = False
+        # 密码是否来自网页保存（是则持久化到 token 文件、优先于 .env）
+        self._password_from_ui = False
 
     # ---------- token 持久化 ----------
 
@@ -153,9 +168,17 @@ class XunleiClient:
         self._captcha_token = data.get("captcha_token", "")
         if not self._credit_key:
             self._credit_key = data.get("credit_key", "")
-        # 短信验证完成后程序自动切换的 +86 用户名（见 set_credit_key）
+        # 网页保存的账号密码优先于 .env；短信验证后自动切换的
+        # +86 用户名也存在这里（见 set_credentials / set_credit_key）
+        creds_changed = False
+        if data.get("password"):
+            self._password = data["password"]
+            self._password_from_ui = True
+            creds_changed = True
         if data.get("username"):
             self._username = data["username"]
+            creds_changed = True
+        if creds_changed and self._username:
             self._device_id = _md5(self._username + self._password)
 
     def _save_store(self) -> None:
@@ -169,6 +192,8 @@ class XunleiClient:
                 "captcha_token": self._captcha_token,
                 "credit_key": self._credit_key,
                 "username": self._username,
+                # 只有网页保存的密码才落盘；.env 的密码不往文件里抄
+                "password": self._password if self._password_from_ui else "",
             }
             tmp = config.TOKEN_PATH.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload), "utf-8")
@@ -409,9 +434,9 @@ class XunleiClient:
     async def _full_login(self) -> None:
         if not self.configured:
             raise XunleiError(
-                "未配置迅雷账号：请在服务器的 .env 里填写 "
-                "XUNLEI_USERNAME（手机号，建议带 +86）和 XUNLEI_PASSWORD，"
-                "然后重启容器。",
+                "未设置迅雷账号：请在网页的「迅雷账号」卡片里填账号密码"
+                "保存，或在服务器的 .env 里填写 XUNLEI_USERNAME / "
+                "XUNLEI_PASSWORD 后重启容器。",
                 step="config",
             )
         session_id = await self._core_login()
@@ -463,6 +488,30 @@ class XunleiClient:
 
     # ---------- 对外接口 ----------
 
+    async def set_credentials(self, username: str, password: str) -> dict:
+        """在网页上保存迅雷账号密码（存本机 token 文件，优先于 .env）。
+
+        保存后旧登录态全部作废，下一次登录用新账号重新走流程；
+        设备 ID 随账号密码重算（与驱动规则一致）。
+        """
+        async with self._lock:
+            self._load_store()
+            username = username.strip()
+            password = password.strip()
+            if not username or not password:
+                return {"ok": False, "message": "账号和密码都不能为空"}
+            self._username = username
+            self._password = password
+            self._password_from_ui = True
+            self._device_id = _md5(username + password)
+            self._access_token = ""
+            self._refresh_token = ""
+            self._captcha_token = ""
+            self._user_id = ""
+            self._credit_key = config.XUNLEI_CREDIT_KEY
+            self._save_store()
+            return {"ok": True, "username_masked": _mask_username(username)}
+
     async def set_credit_key(self, credit_key: str) -> dict:
         """保存短信验证后拿到的 creditkey（界面上粘贴提交）。
 
@@ -505,6 +554,7 @@ class XunleiClient:
             return {
                 "logged_in": True,
                 "configured": True,
+                "username_masked": _mask_username(self._username),
                 "detail": "已登录迅雷网盘",
             }
 
@@ -516,7 +566,8 @@ class XunleiClient:
                 return {
                     "logged_in": False,
                     "configured": False,
-                    "detail": "未配置迅雷账号：请在服务器的 .env 里填写 "
+                    "detail": "未设置迅雷账号：在下方填账号密码保存即可，"
+                              "或在服务器的 .env 里填写 "
                               "XUNLEI_USERNAME / XUNLEI_PASSWORD 后重启容器",
                 }
             try:
@@ -539,6 +590,7 @@ class XunleiClient:
             return {
                 "logged_in": True,
                 "configured": True,
+                "username_masked": _mask_username(self._username),
                 "detail": "已登录迅雷网盘",
             }
 

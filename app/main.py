@@ -4,7 +4,8 @@
   GET  /                    中文 Web 界面
   GET  /api/health          健康检查
   GET  /api/login/status    迅雷登录状态
-  POST /api/login           用 .env 里配置的账号密码登录迅雷
+  POST /api/login           用已保存的账号密码登录迅雷
+  POST /api/login/credentials 在网页保存迅雷账号密码（本机存储）
   POST /api/login/creditkey 保存短信验证的 creditkey
   POST /api/transfer        一键转存 {input, folder}
   GET  /api/history         最近转存记录（本地数据库）
@@ -50,6 +51,23 @@ async def login() -> dict:
         return await client.login()
     except Exception as exc:
         return {"logged_in": False, "detail": f"登录失败：{exc}"}
+
+
+class CredentialsIn(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/login/credentials")
+async def login_credentials(body: CredentialsIn) -> dict:
+    """在网页保存迅雷账号密码：只存本机 data/db，优先于 .env。"""
+    try:
+        result = await client.set_credentials(body.username, body.password)
+    except Exception as exc:
+        return {"ok": False, "message": f"保存失败：{exc}"}
+    if result.get("ok"):
+        result["message"] = "已保存，点「登录 / 重新登录」试登录"
+    return result
 
 
 class CreditKeyIn(BaseModel):
@@ -142,9 +160,9 @@ HTML_PAGE = """<!DOCTYPE html>
           padding: 18px; margin-bottom: 16px; }
   .card h2 { font-size: 16px; margin: 0 0 12px; }
   label { display: block; font-size: 14px; color: #444; margin: 10px 0 6px; }
-  input[type="text"] { width: 100%; padding: 10px 12px; font-size: 15px;
+  input[type="text"], input[type="password"] { width: 100%; padding: 10px 12px; font-size: 15px;
     border: 1px solid #c9d1d9; border-radius: 8px; outline: none; }
-  input[type="text"]:focus { border-color: #2f7cf6; }
+  input[type="text"]:focus, input[type="password"]:focus { border-color: #2f7cf6; }
   button { background: #2f7cf6; color: #fff; border: 0; border-radius: 8px;
     padding: 10px 22px; font-size: 15px; cursor: pointer; }
   button:disabled { background: #9db9dd; cursor: wait; }
@@ -172,7 +190,18 @@ HTML_PAGE = """<!DOCTYPE html>
       <button class="ghost" id="btnLogin">登录 / 重新登录</button>
       <button class="ghost" id="btnStatus">刷新状态</button>
     </div>
-    <p class="hint">账号密码登录（与 OpenList 迅雷驱动相同的接口方式，不再扫码）：在服务器的 .env 里填写 XUNLEI_USERNAME（手机号首次登录先用不带 +86 的 11 位裸号）和 XUNLEI_PASSWORD，重启容器后点「登录 / 重新登录」。登录态保存在本地，过期自动刷新。</p>
+    <p class="hint">账号密码登录（与 OpenList 迅雷驱动相同的接口方式，不再扫码）：直接在下面填账号密码保存就行，不用改服务器文件。登录态保存在本地，过期自动刷新。</p>
+    <div style="margin-top:14px; border-top: 1px solid #eef2f7; padding-top: 6px">
+      <label for="credUser">迅雷账号（手机号 / 邮箱 / 用户名）</label>
+      <input type="text" id="credUser" placeholder="手机号首次登录先用不带 +86 的 11 位裸号">
+      <label for="credPass">迅雷密码</label>
+      <input type="password" id="credPass" placeholder="只保存在飞牛本机，不会发到别处">
+      <div style="margin-top:12px">
+        <button class="ghost" id="btnCredSave">保存账号密码</button>
+        <span class="hint" id="credSaveMsg"></span>
+      </div>
+      <p class="hint">当前账号：<span id="credCurrent">未设置</span>。账号密码只存放在飞牛的 data/db 里（文件权限 600），网页保存的优先于 .env。</p>
+    </div>
     <div id="verifyBox" style="display:none; margin-top:10px">
       <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证，按 OpenList 官方文档的流程操作：</p>
       <ol class="hint" style="line-height:1.9; padding-left:20px; margin:6px 0">
@@ -231,6 +260,7 @@ function log(msg) {
 function showStatus(j) {
   $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
   $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
+  if (j.username_masked) $("credCurrent").textContent = j.username_masked;
   if (j.need_verify) {
     if (j.review_data) $("reviewData").textContent = JSON.stringify(j.review_data);
     $("verifyBox").style.display = "block";
@@ -238,6 +268,30 @@ function showStatus(j) {
     $("verifyBox").style.display = "none";
   }
 }
+
+$("btnCredSave").onclick = async () => {
+  const u = $("credUser").value.trim();
+  const p = $("credPass").value;
+  if (!u || !p) { $("credSaveMsg").textContent = "账号和密码都要填"; return; }
+  $("btnCredSave").disabled = true;
+  try {
+    const r = await fetch("/api/login/credentials", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: u, password: p })
+    });
+    const j = await r.json();
+    $("credSaveMsg").textContent = j.message || (j.ok ? "已保存" : "保存失败");
+    if (j.ok) {
+      $("credPass").value = "";
+      if (j.username_masked) $("credCurrent").textContent = j.username_masked;
+    }
+  } catch (e) {
+    $("credSaveMsg").textContent = "保存请求失败：" + e;
+  } finally {
+    $("btnCredSave").disabled = false;
+  }
+};
 
 $("btnCredit").onclick = async () => {
   const key = $("creditKey").value.trim();
