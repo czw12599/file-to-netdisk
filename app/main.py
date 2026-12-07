@@ -48,7 +48,8 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.4.1 标题改为「磁力搜索一键转存网盘」
 # → 1.5.0 手动选择文件：先解析种子文件列表，用户勾选后再提交
 # → 1.6.0 改为搜索优先：先列搜索结果人工挑一条，再解析其文件列表
-APP_VERSION = "1.6.0"
+# → 1.6.1 「搜索」按钮移到输入框旁边同行显示
+APP_VERSION = "1.6.1"
 
 
 @app.get("/api/health")
@@ -321,7 +322,10 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="card">
     <h2>一键转存</h2>
     <label for="inp">搜索番号 / 关键词（也可直接粘贴磁力链接）</label>
-    <input type="text" id="inp" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
+    <div style="display:flex;gap:10px;align-items:stretch">
+      <input type="text" id="inp" style="flex:1" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
+      <button id="btnGo" type="button">搜索</button>
+    </div>
     <div id="searchBox" style="display:none;margin-top:12px">
       <label>搜索结果（点一条即开始解析该条的文件列表）：</label>
       <div id="resultList" style="border:1px solid #e3e7eb;border-radius:8px;max-height:320px;overflow:auto"></div>
@@ -332,9 +336,6 @@ HTML_PAGE = """<!DOCTYPE html>
     <div style="margin-top:10px">
       <button class="ghost" id="btnFolders" type="button">加载文件夹</button>
       <span class="hint" id="folderTarget"></span>
-    </div>
-    <div style="margin-top:16px">
-      <button id="btnGo">搜索</button>
     </div>
     <div id="selectBox" style="display:none;margin-top:16px">
       <label>解析出以下文件，勾选要转存的（默认已勾选最大的一个）：</label>
