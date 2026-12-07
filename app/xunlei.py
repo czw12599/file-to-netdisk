@@ -224,52 +224,68 @@ class XunleiClient:
                     continue
         return None
 
-    async def _switch_to_qr_login(self, page: Page) -> None:
-        """把登录卡片切到扫码登录模式。
+    # 在单个 frame 里运行：找到登录卡片，点它右上角的角标切到扫码模式。
+    # 卡片可能在主页面里，也可能在 iframe 里，所以每个 frame 都试一遍。
+    # 旧实现失败的原因：「登录」是 div 不是 <button>，get_by_role 找不到；
+    # 且主 frame 的定位器看不见 iframe 里的卡片。
+    _SWITCH_JS = r"""
+    (inset) => {
+      const visible = (el) => {
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.display !== 'none'
+               && s.visibility !== 'hidden';
+      };
+      // 1) 找蓝色的「登录」按钮：叶子元素、文本恰为“登录”、宽度够大
+      let btn = null;
+      for (const el of document.querySelectorAll('div, button, a, span')) {
+        if (el.childElementCount === 0
+            && (el.textContent || '').trim() === '登录'
+            && visible(el)) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 100) { btn = el; break; }
+        }
+      }
+      if (!btn) return {ok: false, reason: 'no-login-button'};
+      // 2) 向上找卡片：宽 300~560、高 280~620 的祖先
+      let card = btn;
+      for (let i = 0; i < 10 && card.parentElement; i++) {
+        card = card.parentElement;
+        const r = card.getBoundingClientRect();
+        if (r.width >= 300 && r.width <= 560
+            && r.height >= 280 && r.height <= 620) break;
+      }
+      const cr = card.getBoundingClientRect();
+      if (cr.width < 300) return {ok: false, reason: 'no-card'};
+      // 3) 点卡片右上角：角标丝带就贴在角上，用 elementFromPoint 取它
+      const x = cr.right - inset;
+      const y = cr.top + inset;
+      const el = document.elementFromPoint(x, y);
+      if (!el || !card.contains(el)) {
+        return {ok: false, reason: 'no-element-at-corner'};
+      }
+      const target = el.closest('a, button, [role="button"]') || el;
+      target.click();
+      return {ok: true, tag: target.tagName,
+              cls: String(target.className || '').slice(0, 60)};
+    }
+    """
 
-        迅雷登录页默认是手机验证码 / 密码登录，二维码要先点登录卡片
-        右上角的角标（扫码图标）才会出现。角标没有稳定文案/类名，
-        所以按卡片几何位置点：从「登录」按钮向上找到卡片容器，
-        点它右上角内侧约 22px 处；再用带 switch/corner 语义的小元素兜底。
-        """
+    async def _switch_to_qr_login(self, page: Page) -> None:
+        """把登录卡片切到扫码登录模式（逐个 frame 用 JS 点右上角标）。"""
         if await self._find_qr_element(page) is not None:
             return
-        # 策略一：按卡片几何位置点右上角角标。
-        # 卡片的特征是同时包含「手机验证码登录」页签和登录按钮：
-        # 从按钮向上找到第一个含该页签文案的祖先，就是卡片本身
-        # （只按尺寸找会先命中里面的表单，点偏到页签行上）。
-        try:
-            btn = page.get_by_role("button", name="登录").first
-            handle = await btn.element_handle(timeout=3000)
-            if handle is not None:
-                card = await handle.evaluate_handle(
-                    """el => {
-                        let n = el;
-                        while (n && n !== document.body) {
-                            if (n.textContent
-                                && n.textContent.includes('手机验证码登录')) {
-                                return n;
-                            }
-                            n = n.parentElement;
-                        }
-                        return null;
-                    }"""
-                )
-                card_el = card.as_element() if card else None
-                if card_el is not None:
-                    box = await card_el.bounding_box()
-                    if box:
-                        for inset in (18, 26):
-                            await page.mouse.click(
-                                box["x"] + box["width"] - inset,
-                                box["y"] + inset,
-                            )
-                            await page.wait_for_timeout(1500)
-                            if await self._find_qr_element(page) is not None:
-                                return
-        except Exception:
-            pass
-        # 策略二：点带 switch/corner/toggle 语义的小元素
+        for frame in page.frames:
+            for inset in (14, 30, 48):
+                try:
+                    res = await frame.evaluate(self._SWITCH_JS, inset)
+                except Exception:
+                    res = None
+                if res and res.get("ok"):
+                    await page.wait_for_timeout(2000)
+                    if await self._find_qr_element(page) is not None:
+                        return
+        # 兜底：点带 switch/corner/toggle 语义的小元素
         for sel in ('[class*="switch"]', '[class*="corner"]', '[class*="toggle"]'):
             for frame in page.frames:
                 try:
