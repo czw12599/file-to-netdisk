@@ -1007,6 +1007,155 @@ class XunleiClient:
             self._pending = None
             return {"ok": True}
 
+    # ---------- 转存后自动清理小文件 ----------
+
+    async def _walk_children(
+        self, page: Page, captured, path: list[str],
+    ) -> list[dict]:
+        """借文件接口走到 path 指向的文件夹，返回它这一层的原始条目。"""
+        url_tpl, headers = captured
+        parent_id = ""
+        children: list[dict] = []
+        for depth, seg in enumerate(path + [None]):
+            children = await self._api_list_children(
+                page, url_tpl, headers, parent_id)
+            if seg is None:
+                break
+            nxt = next(
+                (f for f in children
+                 if f.get("kind") == "drive#folder"
+                 and f.get("name") == seg),
+                None,
+            )
+            if nxt is None:
+                raise XunleiError(
+                    f"网盘里找不到文件夹：{'/'.join(path[:depth + 1])}",
+                    step="cleanup")
+            parent_id = str(nxt.get("id") or "")
+        return children
+
+    # 在文件列表里勾选指定名字那一行的 checkbox
+    _CHECK_ROW_JS = r"""
+    (name) => {
+      const vis = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      let leaf = null;
+      for (const el of document.querySelectorAll('*')) {
+        if (el.childElementCount === 0
+            && (el.textContent || '').trim() === name && vis(el)) {
+          leaf = el;
+          break;
+        }
+      }
+      if (!leaf) return false;
+      let row = leaf;
+      for (let i = 0; i < 8 && row.parentElement; i++) {
+        row = row.parentElement;
+        const cb = row.querySelector('input[type="checkbox"]');
+        if (cb) {
+          if (!cb.checked) {
+            (cb.closest('label') || cb).click();
+            if (!cb.checked) cb.click();
+          }
+          return true;
+        }
+        if (row.getBoundingClientRect().height > 120) break;
+      }
+      return false;
+    }
+    """
+
+    async def cleanup_small_files(
+        self,
+        folder_path: list[str],
+        torrent_name: str,
+        threshold_bytes: int,
+    ) -> dict:
+        """转存成功后，进目标文件夹里新建的种子文件夹，删掉小文件。
+
+        只动这个种子文件夹里面的文件（不删文件夹、不动目标目录里
+        原有的东西）。删文件走网页 UI（勾选行 → 删除 → 确认），
+        找文件和大小判断走文件接口。返回 {deleted: [...], note: str}。
+        """
+        async with self._lock:
+            page = await self._ensure_page()
+            captured = await self._capture_files_api(page)
+            if captured is None:
+                raise XunleiError(
+                    "清理失败：没截获到网盘文件接口", step="cleanup")
+            url_tpl, headers = captured
+            entry = None
+            small: list[dict] = []
+            # 离线任务建文件夹可能稍有延迟，最多等约 60 秒
+            for attempt in range(12):
+                children = await self._walk_children(
+                    page, captured, list(folder_path))
+                entry = next(
+                    (f for f in children
+                     if f.get("kind") == "drive#folder"
+                     and torrent_name
+                     and f.get("name") == torrent_name),
+                    None,
+                )
+                if entry is None and torrent_name:
+                    entry = next(
+                        (f for f in children
+                         if f.get("kind") == "drive#folder"
+                         and str(f.get("name", "")).startswith(
+                             torrent_name[:16])),
+                        None,
+                    )
+                if entry is not None:
+                    inner = await self._api_list_children(
+                        page, url_tpl, headers, str(entry.get("id") or ""))
+                    small = [
+                        f for f in inner
+                        if f.get("kind") != "drive#folder"
+                        and 0 < int(f.get("size") or 0) < threshold_bytes
+                    ]
+                    if small or attempt >= 3:
+                        break
+                await page.wait_for_timeout(5000)
+            if entry is None:
+                return {"ok": True, "deleted": [],
+                        "note": "没找到新建的种子文件夹，跳过清理"}
+            if not small:
+                return {"ok": True, "deleted": [],
+                        "note": "种子里没有小于阈值的文件，无需清理"}
+            names = [str(f.get("name")) for f in small]
+            # 走 UI 删除：进目标文件夹 → 进种子文件夹 → 逐个勾选 → 删除
+            await page.goto(PAN_URL, wait_until="domcontentloaded")
+            await page.wait_for_timeout(2500)
+            for seg in folder_path:
+                await self._enter_folder(page, seg)
+            await self._enter_folder(page, str(entry.get("name")))
+            checked = 0
+            for name in names:
+                try:
+                    ok = await page.evaluate(self._CHECK_ROW_JS, name)
+                except Exception:
+                    ok = False
+                if ok:
+                    checked += 1
+                await page.wait_for_timeout(300)
+            if checked == 0:
+                shot = await self._debug_shot(page, "cleanup-check")
+                raise XunleiError(
+                    f"清理时一个小文件都没勾上，已保存截图：{shot}",
+                    step="cleanup")
+            if not await self._try_click_texts(page, ["删除"]):
+                shot = await self._debug_shot(page, "cleanup-delete")
+                raise XunleiError(
+                    f"找不到「删除」按钮，已保存截图：{shot}",
+                    step="cleanup")
+            await page.wait_for_timeout(1200)
+            await self._try_click_texts(page, ["确定", "确认", "删除"])
+            await page.wait_for_timeout(2500)
+            return {"ok": True, "deleted": names,
+                    "note": f"已清理 {len(names)} 个小文件"}
+
     async def add_offline_task(
         self,
         magnet: str,

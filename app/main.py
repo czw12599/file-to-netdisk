@@ -50,7 +50,8 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.6.0 改为搜索优先：先列搜索结果人工挑一条，再解析其文件列表
 # → 1.6.1 「搜索」按钮移到输入框旁边同行显示
 # → 1.6.2 修复勾选误伤主列表：文件扫描/勾选只在弹窗内进行
-APP_VERSION = "1.6.2"
+# → 1.7.0 转存后自动清理：进新建的种子文件夹删小于阈值 MB 的文件
+APP_VERSION = "1.7.0"
 
 
 @app.get("/api/health")
@@ -107,6 +108,28 @@ class TransferIn(BaseModel):
     folder: str | None = None
     folder_path: list[str] | None = None
     title: str | None = None  # 搜索结果的标题，磁力无 dn 时用作显示名
+    cleanup: bool = True  # 转存后自动清理种子里的小文件
+    cleanup_mb: int = 50  # 小于多少 MB 的文件会被清理
+
+
+async def _run_cleanup(
+    segments: list[str], name: str, enabled: bool, mb: int,
+) -> str:
+    """转存成功后跑自动清理，返回一句附加说明（失败不影响转存结果）。"""
+    if not enabled or mb <= 0 or not name:
+        return ""
+    try:
+        res = await client.cleanup_small_files(
+            segments, name, int(mb) * 1024 * 1024)
+    except XunleiError as exc:
+        return f"；自动清理失败：{exc}"
+    except Exception as exc:
+        return f"；自动清理出错：{exc}"
+    deleted = res.get("deleted") or []
+    if deleted:
+        return (f"；已自动清理 {len(deleted)} 个小文件："
+                + "、".join(deleted))
+    return f"；清理：{res.get('note') or '无'}"
 
 
 class SearchIn(BaseModel):
@@ -155,6 +178,9 @@ async def transfer(body: TransferIn) -> dict:
             "screenshot": exc.screenshot,
             "magnet": magnet,
         }
+    note = await _run_cleanup(
+        segments, name, body.cleanup, body.cleanup_mb)
+    message = str(result.get("message") or "") + note
     db.record_transfer(
         body.input,
         magnet,
@@ -162,10 +188,11 @@ async def transfer(body: TransferIn) -> dict:
         folder,
         bool(result.get("ok")),
         "",
-        str(result.get("message") or ""),
+        message,
     )
     return {
         **result,
+        "message": message,
         "magnet": magnet,
         "name": name,
     }
@@ -199,17 +226,23 @@ async def transfer_prepare(body: TransferIn) -> dict:
                 "magnet": magnet}
     if result.get("completed"):
         # 该弹窗没有文件选择这一步，任务已经直接建好
-        db.record_transfer(body.input, magnet, name, folder, True, "",
-                           str(result.get("message") or ""))
-        return {**result, "magnet": magnet, "name": name}
+        note = await _run_cleanup(
+            segments, name, body.cleanup, body.cleanup_mb)
+        message = str(result.get("message") or "") + note
+        db.record_transfer(body.input, magnet, name, folder, True, "", message)
+        return {**result, "message": message, "magnet": magnet, "name": name}
     _pending_info.clear()
     _pending_info.update(
-        {"input": body.input, "magnet": magnet, "name": name, "folder": folder})
+        {"input": body.input, "magnet": magnet, "name": name, "folder": folder,
+         "segments": segments, "cleanup": body.cleanup,
+         "cleanup_mb": body.cleanup_mb})
     return {**result, "magnet": magnet, "name": name}
 
 
 class ConfirmIn(BaseModel):
     selected: list[int]
+    cleanup: bool | None = None
+    cleanup_mb: int | None = None
 
 
 @app.post("/api/transfer/confirm")
@@ -224,11 +257,19 @@ async def transfer_confirm(body: ConfirmIn) -> dict:
             info.get("folder", ""), False, exc.step or "confirm", str(exc))
         return {"ok": False, "stage": exc.step or "confirm",
                 "message": str(exc), "screenshot": exc.screenshot}
+    note = await _run_cleanup(
+        info.get("segments", []), info.get("name", ""),
+        body.cleanup if body.cleanup is not None
+        else bool(info.get("cleanup", True)),
+        body.cleanup_mb if body.cleanup_mb is not None
+        else int(info.get("cleanup_mb", 50)))
+    message = str(result.get("message") or "") + note
     db.record_transfer(
         info.get("input", ""), info.get("magnet", ""), info.get("name", ""),
-        info.get("folder", ""), True, "", str(result.get("message") or ""))
+        info.get("folder", ""), True, "", message)
     _pending_info.clear()
-    return {**result, "magnet": info.get("magnet", ""), "name": info.get("name", "")}
+    return {**result, "message": message,
+            "magnet": info.get("magnet", ""), "name": info.get("name", "")}
 
 
 @app.post("/api/transfer/cancel")
@@ -337,6 +378,15 @@ HTML_PAGE = """<!DOCTYPE html>
     <div style="margin-top:10px">
       <button class="ghost" id="btnFolders" type="button">加载文件夹</button>
       <span class="hint" id="folderTarget"></span>
+    </div>
+    <div style="margin-top:12px;font-size:14px">
+      <label style="display:inline;margin:0">
+        <input type="checkbox" id="ckCleanup" checked>
+        转存后自动清理小文件：删掉种子文件夹里小于
+      </label>
+      <input type="number" id="inpCleanupMb" value="50" min="1" max="10240"
+        style="width:70px;padding:4px 6px;border:1px solid #c9d1d9;border-radius:6px">
+      MB 的文件（只清这次新建的种子文件夹，不动其他文件）
     </div>
     <div id="selectBox" style="display:none;margin-top:16px">
       <label>解析出以下文件，勾选要转存的（默认已勾选最大的一个）：</label>
@@ -573,7 +623,9 @@ $("btnConfirm").onclick = async () => {
     const r = await fetch("/api/transfer/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ selected: selected })
+      body: JSON.stringify({ selected: selected,
+        cleanup: $("ckCleanup").checked,
+        cleanup_mb: parseInt($("inpCleanupMb").value, 10) || 50 })
     });
     const j = await r.json();
     if (j.ok) {
@@ -617,7 +669,9 @@ async function startPrepare(input, title) {
     const r = await fetch("/api/transfer/prepare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: input, title: title || "", folder_path: targetPath })
+      body: JSON.stringify({ input: input, title: title || "", folder_path: targetPath,
+        cleanup: $("ckCleanup").checked,
+        cleanup_mb: parseInt($("inpCleanupMb").value, 10) || 50 })
     });
     const j = await r.json();
     if (j.magnet) log("磁力链接：" + j.magnet);
