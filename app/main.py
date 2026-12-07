@@ -1,4 +1,4 @@
-"""文件一键转成网盘：FastAPI 入口。
+"""磁力搜索一键转存网盘：FastAPI 入口。
 
 接口：
   GET  /                    中文 Web 界面
@@ -28,7 +28,7 @@ async def lifespan(app: FastAPI):
     await client.close()
 
 
-app = FastAPI(title="文件一键转成网盘", lifespan=lifespan)
+app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 
 # 界面版本号：每次发新版手动 +1，页面标题旁和 /api/health 都会显示，
 # 用来确认飞牛上跑的是不是最新版。
@@ -37,7 +37,8 @@ app = FastAPI(title="文件一键转成网盘", lifespan=lifespan)
 # → 1.3.1 修复接口请求头带 HTTP/2 伪造头导致 fetch 报 Invalid name
 # → 1.3.2 数据目录可迁到数据盘（/vol2/1000），不占系统盘
 # → 1.4.0 按实拍页面改「添加」按钮开离线任务弹窗（旧「云添加」已不存在）
-APP_VERSION = "1.4.0"
+# → 1.4.1 标题改为「磁力搜索一键转存网盘」
+APP_VERSION = "1.4.1"
 
 
 @app.get("/api/health")
@@ -158,7 +159,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>文件一键转成网盘</title>
+<title>磁力搜索一键转存网盘</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -202,7 +203,7 @@ HTML_PAGE = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>文件一键转成网盘<span class="ver">v__APP_VERSION__</span></h1>
+  <h1>磁力搜索一键转存网盘<span class="ver">v__APP_VERSION__</span></h1>
   <div class="sub">输入番号 / 关键词或直接粘贴磁力链接，一键转存到迅雷网盘。</div>
 
   <div class="card">
