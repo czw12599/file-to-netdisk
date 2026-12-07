@@ -51,20 +51,26 @@ http://<服务器IP>:7280
    服务器上，不要外传）：
 
    ```ini
-   XUNLEI_USERNAME=+8613800000000
+   XUNLEI_USERNAME=13800000000
    XUNLEI_PASSWORD=你的迅雷密码
    ```
 
-   用户名是手机号，建议带 `+86`；邮箱、用户名也可以。
+   用户名是手机号时，**首次登录先填不带 `+86` 的 11 位裸号**
+   （这是 OpenList 官方文档的规则：获取验证码之前不带区号，
+   验证完成后才用 `+86` 形式）；邮箱、用户名也可以直接填。
 2. 重启容器让配置生效（重跑一键安装命令，或
    `docker compose up -d`）；
-3. 打开网页，点「登录 / 重新登录」，状态变为「已登录」即可开始转存。
+3. 打开网页，点「登录 / 重新登录」。首次登录一般会先触发短信
+   验证（见下），完成后状态变为「已登录」即可开始转存。
    登录 token 保存在 `./data/db/xunlei_token.json`，
    容器重启、升级都不用重新登录。
 
-**短信验证**：首次登录可能触发迅雷的安全验证（短信验证）。
-这时页面会给出验证页面链接，打开完成验证后，再点一次
-「登录 / 重新登录」即可（验证用的 creditkey 程序会自动保存）。
+**短信验证**（首次登录的正常流程，与 OpenList 文档一致）：
+页面会显示一段验证数据，按页面步骤操作：复制验证数据 → 打开
+[i.xunlei.com](https://i.xunlei.com) 按 F12 进控制台，输入
+`reviewCb()` 把数据粘贴进括号回车 → 页面跳转短信验证，完成後
+在控制台找到输出的 `creditkey` → 回本页粘贴保存（程序会自动把
+用户名切换为 `+86` 形式）→ 再点一次「登录 / 重新登录」。
 
 ## 使用
 
@@ -79,9 +85,9 @@ http://<服务器IP>:7280
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `7280` | 服务端口 |
-| `XUNLEI_USERNAME` | 空 | 迅雷账号：手机号（建议带 +86）/ 邮箱 / 用户名 |
+| `XUNLEI_USERNAME` | 空 | 迅雷账号：手机号（首次登录用不带 +86 的裸号，验证后程序自动切换 +86 形式）/ 邮箱 / 用户名 |
 | `XUNLEI_PASSWORD` | 空 | 迅雷密码，只保存在服务器的 `.env` 里 |
-| `XUNLEI_CREDIT_KEY` | 空 | 信任密钥，一般留空（短信验证的 creditkey 程序会自动保存到 token 文件） |
+| `XUNLEI_CREDIT_KEY` | 空 | 信任密钥，一般留空（短信验证的 creditkey 在网页界面粘贴保存即可） |
 | `MAGNET_SEARCH_BASE` | `https://0cili.eu/search?q={query}` | 磁力搜索数据源（默认无极磁力 ØMagnet），URL 中用 `{query}` 作关键词占位符；该站域名会轮换，失效时到官方发布页 https://cili.st/ 查新域名后改这里；显式设为空则禁用搜索、只能粘贴磁力链接 |
 | `TARGET_FOLDER` | 空 | 默认目标文件夹名；界面里填的优先 |
 | `DATA_DIR` | `/data` | 数据目录（容器内），保存数据库与登录 token |
@@ -94,6 +100,7 @@ http://<服务器IP>:7280
 | `GET /api/health` | 健康检查 |
 | `GET /api/login/status` | 登录状态：`{logged_in, configured, detail}`，触发验证时带 `need_verify` 和 `review_url` |
 | `POST /api/login` | 用 `.env` 配置的账号密码登录迅雷，返回同上结构 |
+| `POST /api/login/creditkey` | 保存短信验证的 creditkey：`{"credit_key": "..."}`，并自动把用户名切换为 +86 形式 |
 | `POST /api/transfer` | 一键转存，请求体 `{"input": "番号/关键词/磁力链接", "folder": "目标文件夹（可空）"}`；返回 `{ok, stage, message, magnet, name, folder}`，`ok=false` 时看 `stage`（`resolve` = 解析阶段，`config` = 未配置账号，`login` = 登录失败，`verify` = 需要验证，其余为接口调用阶段）和 `message` |
 | `GET /api/history` | 最近转存记录（本地数据库），`?limit=` 条数，默认 20 |
 
