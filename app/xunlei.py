@@ -9,7 +9,9 @@
 """
 
 import asyncio
+import json
 import time
+import urllib.parse
 
 from playwright.async_api import (
     BrowserContext,
@@ -336,8 +338,8 @@ class XunleiClient:
 
     # ---------- 文件夹浏览（给网页端选目标文件夹用） ----------
 
-    # 在网盘文件列表里找文件夹：文件夹图标（img src 或 class 带 folder）
-    # 所在的行/格子里，第一个不像日期/大小的文本就是文件夹名。
+    # 在网盘文件列表里找文件夹（DOM 兜底方案）：文件夹图标（img src 或
+    # class 带 folder）所在的行/格子里，第一个不像日期/大小的文本就是名字。
     _LIST_FOLDERS_JS = r"""
     () => {
       const out = [];
@@ -373,26 +375,128 @@ class XunleiClient:
     }
     """
 
+    # 在页面内用网页自己的登录态调网盘文件接口
+    _API_FETCH_JS = r"""
+    async (args) => {
+      const resp = await fetch(args.url, {
+        headers: args.headers,
+        credentials: 'include',
+      });
+      return {status: resp.status, body: await resp.text()};
+    }
+    """
+
+    async def _capture_files_api(self, page: Page):
+        """打开网盘首页，截获网页自己发出的文件列表请求（URL + 请求头）。
+
+        之后就能借它的登录态直接调 drive/v1/files 接口按文件夹 id 列目录，
+        比在页面上抓 DOM 稳定得多。截获不到时返回 None，走 DOM 兜底。
+        """
+        try:
+            async with page.expect_request(
+                lambda r: "api-pan.xunlei.com/drive/v1/files" in r.url,
+                timeout=20000,
+            ) as req_info:
+                await page.goto(PAN_URL, wait_until="domcontentloaded")
+            req = await req_info.value
+            headers = await req.all_headers()
+            keep = {
+                k: v for k, v in headers.items()
+                if k.lower() not in (
+                    "host", "connection", "content-length",
+                    "accept-encoding", "cookie",
+                )
+            }
+            return req.url, keep
+        except Exception:
+            return None
+
+    async def _api_list_children(
+        self, page: Page, url_tpl: str, headers: dict, parent_id: str,
+    ) -> list[dict]:
+        """调文件接口列一层目录，返回原始 file 条目列表（自动翻页）。"""
+        parts = urllib.parse.urlsplit(url_tpl)
+        query = dict(urllib.parse.parse_qsl(parts.query))
+        query["parent_id"] = parent_id
+        query.setdefault("limit", "100")
+        items: list[dict] = []
+        for _ in range(5):  # 最多 5 页 × 100 条
+            url = urllib.parse.urlunsplit(
+                (parts.scheme, parts.netloc, parts.path,
+                 urllib.parse.urlencode(query), parts.fragment))
+            res = await page.evaluate(
+                self._API_FETCH_JS, {"url": url, "headers": headers})
+            if res["status"] != 200:
+                raise XunleiError(
+                    f"读取网盘目录失败（接口状态 {res['status']}）",
+                    step="folders")
+            data = json.loads(res["body"])
+            items.extend(data.get("files") or [])
+            token = data.get("next_page_token") or ""
+            if not token:
+                break
+            query["page_token"] = token
+        return items
+
     async def list_folders(self, path: list[str]) -> dict:
-        """列出网盘里某个路径下的文件夹（path 是逐级文件夹名）。"""
+        """列出网盘里某个路径下的文件夹（path 是逐级文件夹名）。
+
+        主方案：借网页自己的文件接口按 id 逐级下钻（kind=drive#folder）；
+        接口截获失败时退回 DOM 抓取。
+        """
         async with self._lock:
             page = await self._ensure_page()
-            await page.goto(PAN_URL, wait_until="domcontentloaded")
-            await page.wait_for_timeout(2500)
+            captured = await self._capture_files_api(page)
             logged_in, detail = await self._detect_login(page)
             if not logged_in:
                 raise XunleiError(
                     f"未登录迅雷网盘（{detail}），请先扫码登录。", step="login")
+            if captured is not None:
+                url_tpl, headers = captured
+                parent_id = ""
+                children: list[dict] = []
+                for depth, seg in enumerate(path + [None]):
+                    children = await self._api_list_children(
+                        page, url_tpl, headers, parent_id)
+                    if seg is None:
+                        break
+                    nxt = next(
+                        (f for f in children
+                         if f.get("kind") == "drive#folder"
+                         and f.get("name") == seg),
+                        None,
+                    )
+                    if nxt is None:
+                        raise XunleiError(
+                            f"网盘里找不到文件夹：{'/'.join(path[:depth + 1])}",
+                            step="folders")
+                    parent_id = str(nxt.get("id") or "")
+                names = [
+                    str(f.get("name"))
+                    for f in children
+                    if f.get("kind") == "drive#folder" and f.get("name")
+                ]
+                return {
+                    "ok": True,
+                    "path": path,
+                    "folders": [{"name": n} for n in names],
+                }
+            # 兜底：DOM 抓取（先进目录再抓当前层）
             for seg in path:
                 await self._enter_folder(page, seg)
-            try:
-                names = await page.evaluate(self._LIST_FOLDERS_JS)
-            except Exception:
-                names = []
+            names = []
+            for _ in range(5):  # 列表是异步渲染的，轮询等一会儿
+                try:
+                    names = await page.evaluate(self._LIST_FOLDERS_JS) or []
+                except Exception:
+                    names = []
+                if names:
+                    break
+                await page.wait_for_timeout(2000)
             return {
                 "ok": True,
                 "path": path,
-                "folders": [{"name": n} for n in (names or [])],
+                "folders": [{"name": n} for n in names],
             }
 
     # ---------- 云添加（离线下载） ----------
