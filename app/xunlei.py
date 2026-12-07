@@ -97,15 +97,19 @@ class XunleiError(Exception):
 class XunleiVerifyError(XunleiError):
     """登录需要人工验证（短信验证 / 人机验证）。
 
-    review_url 是验证页面地址（已按驱动规则拼好 deviceid 参数），
-    用户在浏览器/手机上完成验证后，重新点登录即可。
+    review_url 是验证页面地址（已按驱动规则拼好 deviceid 参数）；
+    review_data 是与 OpenList 驱动一致的验证数据（creditkey /
+    reviewurl / deviceid / devicesign），按官方文档流程在
+    i.xunlei.com 控制台用 reviewCb(验证数据) 完成短信验证后，
+    控制台会给出最终的 creditkey，填回程序即可继续登录。
     """
 
     def __init__(self, message: str, review_url: str = "",
-                 credit_key: str = ""):
+                 credit_key: str = "", review_data: dict | None = None):
         super().__init__(message, step="verify")
         self.review_url = review_url
         self.credit_key = credit_key
+        self.review_data = review_data or {}
 
 
 class XunleiClient:
@@ -149,6 +153,10 @@ class XunleiClient:
         self._captcha_token = data.get("captcha_token", "")
         if not self._credit_key:
             self._credit_key = data.get("credit_key", "")
+        # 短信验证完成后程序自动切换的 +86 用户名（见 set_credit_key）
+        if data.get("username"):
+            self._username = data["username"]
+            self._device_id = _md5(self._username + self._password)
 
     def _save_store(self) -> None:
         try:
@@ -160,6 +168,7 @@ class XunleiClient:
                 "user_id": self._user_id,
                 "captcha_token": self._captcha_token,
                 "credit_key": self._credit_key,
+                "username": self._username,
             }
             tmp = config.TOKEN_PATH.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload), "utf-8")
@@ -226,14 +235,24 @@ class XunleiClient:
             if data.get("creditkey"):
                 self._credit_key = data["creditkey"]
                 self._save_store()
+            device_sign = self._device_sign()
             review_url = data.get("reviewurl", "")
             if review_url:
-                review_url += "&deviceid=" + self._device_sign()
+                review_url += "&deviceid=" + device_sign
+            # 与驱动 ReviewData 一致的验证数据（文档的 reviewCb 流程要用）
+            review_data = {
+                "creditkey": credit_key,
+                "reviewurl": review_url,
+                "deviceid": device_sign,
+                "devicesign": device_sign,
+            }
             raise XunleiVerifyError(
-                "本次登录触发了迅雷短信验证：打开验证页面完成验证后，"
-                "再点一次「登录 / 重新登录」即可。",
+                "本次登录触发了迅雷短信验证：按页面上的步骤用验证数据"
+                "完成验证、拿到 creditkey 填回后，再点一次"
+                "「登录 / 重新登录」即可。",
                 review_url=review_url,
                 credit_key=credit_key,
+                review_data=review_data,
             )
         err = self._error_of(data)
         if err:
@@ -444,6 +463,24 @@ class XunleiClient:
 
     # ---------- 对外接口 ----------
 
+    async def set_credit_key(self, credit_key: str) -> dict:
+        """保存短信验证后拿到的 creditkey（界面上粘贴提交）。
+
+        按 OpenList 官方文档的流程：验证完成后用户名要切换成带
+        +86 的形式。如果当前用户名是 11 位裸手机号，这里自动切换
+        并持久化（存进 token 文件），设备 ID 随之重算。
+        """
+        async with self._lock:
+            self._load_store()
+            self._credit_key = credit_key.strip()
+            switched = False
+            if re.fullmatch(r"1\d{10}", self._username):
+                self._username = "+86" + self._username
+                self._device_id = _md5(self._username + self._password)
+                switched = True
+            self._save_store()
+            return {"ok": True, "username_switched": switched}
+
     async def login(self) -> dict:
         """主动完整登录一次（界面上的「登录 / 重新登录」按钮）。"""
         async with self._lock:
@@ -456,6 +493,7 @@ class XunleiClient:
                     "configured": self.configured,
                     "need_verify": True,
                     "review_url": exc.review_url,
+                    "review_data": exc.review_data,
                     "detail": str(exc),
                 }
             except XunleiError as exc:
@@ -489,6 +527,7 @@ class XunleiClient:
                     "configured": self.configured,
                     "need_verify": True,
                     "review_url": exc.review_url,
+                    "review_data": exc.review_data,
                     "detail": str(exc),
                 }
             except XunleiError as exc:

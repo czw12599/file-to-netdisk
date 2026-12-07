@@ -5,6 +5,7 @@
   GET  /api/health          健康检查
   GET  /api/login/status    迅雷登录状态
   POST /api/login           用 .env 里配置的账号密码登录迅雷
+  POST /api/login/creditkey 保存短信验证的 creditkey
   POST /api/transfer        一键转存 {input, folder}
   GET  /api/history         最近转存记录（本地数据库）
 """
@@ -49,6 +50,22 @@ async def login() -> dict:
         return await client.login()
     except Exception as exc:
         return {"logged_in": False, "detail": f"登录失败：{exc}"}
+
+
+class CreditKeyIn(BaseModel):
+    credit_key: str
+
+
+@app.post("/api/login/creditkey")
+async def login_creditkey(body: CreditKeyIn) -> dict:
+    """保存短信验证后拿到的 creditkey，并自动把用户名切换为 +86 形式。"""
+    if not body.credit_key.strip():
+        return {"ok": False, "message": "creditkey 为空"}
+    try:
+        result = await client.set_credit_key(body.credit_key)
+    except Exception as exc:
+        return {"ok": False, "message": f"保存失败：{exc}"}
+    return {**result, "message": "已保存，请再点一次「登录 / 重新登录」"}
 
 
 class TransferIn(BaseModel):
@@ -139,6 +156,8 @@ HTML_PAGE = """<!DOCTYPE html>
     font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
     min-height: 120px; white-space: pre-wrap; word-break: break-all; }
   .hint { color: #888; font-size: 13px; margin-top: 8px; }
+  #reviewData { background: #f4f6f8; border: 1px solid #e3e7eb; border-radius: 8px;
+    padding: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -153,10 +172,23 @@ HTML_PAGE = """<!DOCTYPE html>
       <button class="ghost" id="btnLogin">登录 / 重新登录</button>
       <button class="ghost" id="btnStatus">刷新状态</button>
     </div>
-    <p class="hint">账号密码登录（与 OpenList 迅雷驱动相同的接口方式，不再扫码）：在服务器的 .env 里填写 XUNLEI_USERNAME（手机号，建议带 +86）和 XUNLEI_PASSWORD，重启容器后点「登录 / 重新登录」。登录态保存在本地，过期自动刷新。</p>
+    <p class="hint">账号密码登录（与 OpenList 迅雷驱动相同的接口方式，不再扫码）：在服务器的 .env 里填写 XUNLEI_USERNAME（手机号首次登录先用不带 +86 的 11 位裸号）和 XUNLEI_PASSWORD，重启容器后点「登录 / 重新登录」。登录态保存在本地，过期自动刷新。</p>
     <div id="verifyBox" style="display:none; margin-top:10px">
-      <p class="hint" style="color:#c0392b">本次登录触发了迅雷安全验证，请先完成验证，再点一次「登录 / 重新登录」：</p>
-      <p><a id="verifyLink" href="#" target="_blank" rel="noopener">打开验证页面</a></p>
+      <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证，按 OpenList 官方文档的流程操作：</p>
+      <ol class="hint" style="line-height:1.9; padding-left:20px; margin:6px 0">
+        <li>复制下面这段验证数据；</li>
+        <li>打开 <a href="https://i.xunlei.com" target="_blank" rel="noopener">i.xunlei.com</a>，按 F12 打开控制台，输入 reviewCb()，把验证数据粘贴到括号里，光标移到括号后面按回车；</li>
+        <li>页面会跳到短信验证，完成验证后不要刷新，在控制台里找到输出的 creditkey；</li>
+        <li>把 creditkey 粘贴到下面保存（程序会自动把用户名切换成 +86 形式），再点一次「登录 / 重新登录」。</li>
+      </ol>
+      <pre id="reviewData"></pre>
+      <div style="margin-top:10px">
+        <input type="text" id="creditKey" placeholder="粘贴控制台给出的 creditkey">
+      </div>
+      <div style="margin-top:10px">
+        <button class="ghost" id="btnCredit">保存信用密钥</button>
+        <span class="hint" id="creditMsg"></span>
+      </div>
     </div>
   </div>
 
@@ -199,13 +231,35 @@ function log(msg) {
 function showStatus(j) {
   $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
   $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
-  if (j.need_verify && j.review_url) {
-    $("verifyLink").href = j.review_url;
+  if (j.need_verify) {
+    if (j.review_data) $("reviewData").textContent = JSON.stringify(j.review_data);
     $("verifyBox").style.display = "block";
   } else if (j.logged_in) {
     $("verifyBox").style.display = "none";
   }
 }
+
+$("btnCredit").onclick = async () => {
+  const key = $("creditKey").value.trim();
+  if (!key) { $("creditMsg").textContent = "先粘贴 creditkey"; return; }
+  $("btnCredit").disabled = true;
+  try {
+    const r = await fetch("/api/login/creditkey", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credit_key: key })
+    });
+    const j = await r.json();
+    $("creditMsg").textContent = j.message || (j.ok ? "已保存" : "保存失败");
+    if (j.ok && j.username_switched) {
+      $("creditMsg").textContent += "（用户名已自动切换为 +86 形式）";
+    }
+  } catch (e) {
+    $("creditMsg").textContent = "保存请求失败：" + e;
+  } finally {
+    $("btnCredit").disabled = false;
+  }
+};
 
 async function checkStatus() {
   try {

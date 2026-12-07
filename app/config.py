@@ -20,8 +20,10 @@ DB_PATH = DB_DIR / "transfers.db"
 TOKEN_PATH = DB_DIR / "xunlei_token.json"
 
 # 迅雷账号密码：只从环境变量读（写在服务器自己的 .env 里），
-# 不经过网页表单、不进数据库。用户名是手机号，建议带 +86，
-# 例如 +8613800000000（与 OpenList 迅雷驱动的填法一致）。
+# 不经过网页表单、不进数据库。用户名填手机号时注意 OpenList
+# 官方文档的规则：首次登录（触发短信验证之前）先用不带 +86 的
+# 11 位裸号；短信验证完成后程序会自动切换为 +86 形式并保存，
+# 之后一直用 +86 形式登录。
 XUNLEI_USERNAME = os.getenv("XUNLEI_USERNAME", "").strip()
 XUNLEI_PASSWORD = os.getenv("XUNLEI_PASSWORD", "")
 
