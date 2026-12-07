@@ -33,6 +33,10 @@ if [ ! -f .env ]; then
   echo "已生成 .env（默认端口 7280、默认数据源无极磁力，一般不用改）"
 fi
 
+# 预建本地数据目录：profile 登录态、debug 截图、db 数据库（转存记录）
+mkdir -p data/profile data/debug data/db
+echo "数据目录已就绪：$DIR/data（数据库文件 data/db/transfers.db）"
+
 echo "==> 构建并启动容器（首次构建要下载 Chromium，需要几分钟）..."
 docker compose up -d --build
 
