@@ -6,7 +6,7 @@
 
 ## 功能
 
-- 中文 Web 界面：输入框、目标文件夹、一键转存、登录状态、任务日志
+- 中文 Web 界面：输入框、目标文件夹点选、一键转存、登录状态、任务日志
 - 迅雷扫码登录：登录态保存在数据卷里，登录一次长期有效
 - 磁力解析：粘贴磁力链接直接用；输入番号 / 关键词则去无极磁力
   （ØMagnet）搜索，在结果里挑文件最大的那条，进详情页取磁力链接
@@ -54,8 +54,9 @@ http://<服务器IP>:7280
 
 1. 在输入框填番号 / 关键词（默认去无极磁力 ØMagnet 搜索，挑文件最大的那条），
    或直接粘贴 `magnet:?xt=urn:btih:…` 磁力链接；
-2. 目标文件夹可空（空 = 网盘根目录），填了就转存到该文件夹
-   （文件夹需已在网盘里存在）；
+2. 目标文件夹在页面上点选：登录后文件夹列表会读出网盘里的真实
+   文件夹，点文件夹逐级进入，转存就存到当前打开的这一层
+   （不选 = 网盘根目录）；
 3. 点「一键转存」，结果和失败原因会显示在任务日志区。
 
 ## 配置（环境变量）
@@ -64,7 +65,7 @@ http://<服务器IP>:7280
 | --- | --- | --- |
 | `PORT` | `7280` | 服务端口 |
 | `MAGNET_SEARCH_BASE` | `https://0cili.eu/search?q={query}` | 磁力搜索数据源（默认无极磁力 ØMagnet），URL 中用 `{query}` 作关键词占位符；该站域名会轮换，失效时到官方发布页 https://cili.st/ 查新域名后改这里；显式设为空则禁用搜索、只能粘贴磁力链接 |
-| `TARGET_FOLDER` | 空 | 默认目标文件夹名；界面里填的优先 |
+| `TARGET_FOLDER` | 空 | 默认目标文件夹名；界面里点选的优先 |
 | `HEADLESS` | `true` | 是否无头运行 Chromium，仅本地调试时需要改 |
 | `DATA_DIR` | `/data` | 数据目录（容器内），保存登录 profile 与调试截图 |
 
@@ -77,7 +78,7 @@ http://<服务器IP>:7280
 | `GET /api/login/status` | 登录状态：`{logged_in, detail, url}` |
 | `GET /api/login/qr` | 登录二维码截图（PNG，二维码元素截不到时返回整页截图） |
 | `POST /api/login/refresh` | 刷新登录二维码 |
-| `POST /api/transfer` | 一键转存，请求体 `{"input": "番号/关键词/磁力链接", "folder": "目标文件夹（可空）"}`；返回 `{ok, stage, message, magnet, name, folder, screenshot}`，`ok=false` 时看 `stage`（`resolve` = 解析阶段，`login` = 未登录，其余为自动化卡住的步骤名）和 `message` |
+| `POST /api/transfer` | 一键转存，请求体 `{"input": "番号/关键词/磁力链接", "folder_path": ["目标文件夹逐级路径（可空)"]}`；另有 `GET /api/folders?path=/电影` 列出网盘文件夹；返回 `{ok, stage, message, magnet, name, folder, screenshot}`，`ok=false` 时看 `stage`（`resolve` = 解析阶段，`login` = 未登录，其余为自动化卡住的步骤名）和 `message` |
 | `GET /api/history` | 最近转存记录（本地数据库），`?limit=` 条数，默认 20 |
 
 ## 目录结构
