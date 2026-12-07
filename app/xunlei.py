@@ -70,8 +70,6 @@ class XunleiClient:
         self._pw: Playwright | None = None
         self._ctx: BrowserContext | None = None
         self._page: Page | None = None
-        # 手动选择模式下，第一步解析出的待确认任务（弹窗保持打开）
-        self._pending: dict | None = None
 
     # ---------- 基础设施 ----------
 
@@ -730,283 +728,6 @@ class XunleiClient:
                 continue
         return ""
 
-    # ---------- 手动选择文件（两步转存） ----------
-
-    # 扫描弹窗里的种子文件列表：带 checkbox 且同一行里有文件大小的行。
-    # 表头的「全选」checkbox 所在行没有大小，会被自然跳过。
-    # 教训（v1.6.1 实测翻车）：绝不能在找不到弹窗时退回扫描整个页面，
-    # 也不能向上走太多层祖先——主文件列表的行向上走到大容器时，
-    # 文本里混进了左下角「已用5.2TB / 40.2TB」，TB 会被误认成文件
-    # 大小，于是把网盘主列表的文件夹当成了种子文件。所以：只扫
-    # 弹窗容器内、行高 ≤ 90px、行文本 ≤ 300 字的行。
-    _SCAN_FILES_JS = r"""
-    () => {
-      const sizeRe = /(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB)/i;
-      const mult = {B: 1, KB: 1024, MB: 1048576, GB: 1073741824,
-                    TB: 1099511627776};
-      const vis = (el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const roots = [...document.querySelectorAll(
-        '[class*="dialog" i], [class*="modal" i], [class*="drawer" i],'
-        + ' [class*="popup" i], [role="dialog"]')]
-        .filter((r) => vis(r) && r.querySelector('input[type="checkbox"]'));
-      if (!roots.length) return [];
-      const root = roots[roots.length - 1];
-      const findRow = (cb) => {
-        let row = cb;
-        for (let i = 0; i < 6 && row.parentElement; i++) {
-          row = row.parentElement;
-          const t = row.textContent || '';
-          const r = row.getBoundingClientRect();
-          if (sizeRe.test(t) && r.height <= 90 && t.length <= 300) {
-            return row;
-          }
-          if (r.height > 120) return null;
-        }
-        return null;
-      };
-      const out = [];
-      for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
-        const row = findRow(cb);
-        if (!row) continue;
-        const texts = [...row.querySelectorAll('*')]
-          .filter((e) => e.childElementCount === 0)
-          .map((e) => (e.textContent || '').trim())
-          .filter(Boolean);
-        const sizeText = texts.find((t) => sizeRe.test(t)) || '';
-        const m = sizeText.match(sizeRe);
-        const sizeBytes = m
-          ? parseFloat(m[1]) * (mult[m[2].toUpperCase()] || 1) : 0;
-        const names = texts.filter((t) => !sizeRe.test(t) && t.length >= 2);
-        names.sort((a, b) => b.length - a.length);
-        if (!names.length) continue;
-        out.push({name: names[0], size: sizeText,
-                  size_bytes: Math.round(sizeBytes),
-                  checked: !!cb.checked});
-      }
-      return out;
-    }
-    """
-
-    # 按序号勾选/取消弹窗文件列表（keep 是要保留的文件序号数组）
-    # 同样只在弹窗容器内操作；弹窗不在就返回 total=0，绝不碰主列表。
-    _APPLY_SELECTION_JS = r"""
-    (keep) => {
-      const sizeRe = /(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB)/i;
-      const vis = (el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const roots = [...document.querySelectorAll(
-        '[class*="dialog" i], [class*="modal" i], [class*="drawer" i],'
-        + ' [class*="popup" i], [role="dialog"]')]
-        .filter((r) => vis(r) && r.querySelector('input[type="checkbox"]'));
-      if (!roots.length) return {total: 0, changed: 0, states: []};
-      const root = roots[roots.length - 1];
-      const cbs = [];
-      for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
-        let row = cb;
-        let ok = false;
-        for (let i = 0; i < 6 && row.parentElement; i++) {
-          row = row.parentElement;
-          const t = row.textContent || '';
-          const r = row.getBoundingClientRect();
-          if (sizeRe.test(t) && r.height <= 90 && t.length <= 300) {
-            ok = true;
-            break;
-          }
-          if (r.height > 120) break;
-        }
-        if (ok) cbs.push(cb);
-      }
-      let changed = 0;
-      cbs.forEach((cb, i) => {
-        const want = keep.includes(i);
-        if (!!cb.checked !== want) {
-          (cb.closest('label') || cb).click();
-          if (!!cb.checked !== want) cb.click();
-          changed++;
-        }
-      });
-      return {total: cbs.length, changed,
-              states: cbs.map((cb) => !!cb.checked)};
-    }
-    """
-
-    # 页面上有没有打开着的弹窗（dialog/modal/drawer/popup 类容器）
-    _DIALOG_OPEN_JS = r"""
-    () => {
-      const vis = (el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      return [...document.querySelectorAll(
-        '[class*="dialog" i], [class*="modal" i], [class*="drawer" i],'
-        + ' [class*="popup" i], [role="dialog"]')].some(vis);
-    }
-    """
-
-    async def _close_dialog(self, page: Page) -> None:
-        """关掉当前弹窗（点取消/关闭，或按 Esc）。"""
-        if await self._try_click_texts(page, ["取消", "关闭"]):
-            await page.wait_for_timeout(800)
-            return
-        try:
-            await page.keyboard.press("Escape")
-            await page.wait_for_timeout(800)
-        except Exception:
-            pass
-
-    async def start_offline_task(
-        self,
-        magnet: str,
-        folder: str = "",
-        folder_path: list[str] | None = None,
-    ) -> dict:
-        """第一步：进目标文件夹 → 打开弹窗 → 填磁力 → 等种子文件列表。
-
-        解析出文件列表后保持弹窗打开，返回列表给前端让用户勾选；
-        若这个弹窗没有文件列表、点确认后任务直接建好，则返回
-        completed=True（等同一步转存完成）。
-        """
-        segments = list(folder_path) if folder_path else (
-            [folder] if folder else [])
-        async with self._lock:
-            page = await self._ensure_page()
-            if self._pending is not None:
-                await self._close_dialog(page)
-                self._pending = None
-            await page.goto(PAN_URL, wait_until="domcontentloaded")
-            await page.wait_for_timeout(2500)
-            logged_in, detail = await self._detect_login(page)
-            if not logged_in:
-                shot = await self._debug_shot(page, "not-logged-in")
-                raise XunleiError(
-                    f"未登录迅雷网盘（{detail}），请先扫码登录。"
-                    f"已保存页面截图：{shot}",
-                    step="login", screenshot=shot)
-            for seg in segments:
-                await self._enter_folder(page, seg)
-            await self._open_add_dialog(page)
-            if not await self._fill_magnet(page, magnet):
-                shot = await self._debug_shot(page, "fill-magnet")
-                raise XunleiError(
-                    f"找不到磁力链接输入框，已保存页面截图：{shot}",
-                    step="fill-magnet", screenshot=shot)
-            files: list[dict] = []
-            clicked_confirm = False
-            for round_ in range(10):  # 最多等约 20 秒解析
-                try:
-                    files = await page.evaluate(self._SCAN_FILES_JS) or []
-                except Exception:
-                    files = []
-                if files:
-                    break
-                if round_ >= 3 and not clicked_confirm:
-                    # 有的版本要点一下弹窗里的确认才开始解析
-                    if await self._try_click_texts(
-                            page, ["确定", "立即添加", "开始下载", "确认"]):
-                        clicked_confirm = True
-                if clicked_confirm:
-                    # 点了确认后任务可能直接建好（没有文件列表这一步）
-                    msg = await self._read_result(page)
-                    if msg:
-                        return {
-                            "ok": True, "completed": True, "message": msg,
-                            "folder": "/".join(segments) if segments
-                            else "根目录",
-                            "files": [],
-                        }
-                    # 弹窗已消失又没读到成功提示：多半是确认即提交、
-                    # 弹窗直接关了。明确报错，不要再去主列表里乱扫。
-                    try:
-                        dialog_open = await page.evaluate(
-                            self._DIALOG_OPEN_JS)
-                    except Exception:
-                        dialog_open = True
-                    if not dialog_open:
-                        shot = await self._debug_shot(
-                            page, "dialog-closed")
-                        raise XunleiError(
-                            "点确认后弹窗直接关闭了（这类任务没有文件"
-                            "选择步骤，可能已直接提交），请到迅雷"
-                            "「传输列表」确认任务是否已创建。"
-                            f"已保存页面截图：{shot}",
-                            step="dialog-closed", screenshot=shot)
-                await page.wait_for_timeout(2000)
-            if not files:
-                shot = await self._debug_shot(page, "parse-file-list")
-                raise XunleiError(
-                    f"磁力已填入，但没等到种子文件列表出现，"
-                    f"已保存页面截图：{shot}",
-                    step="parse-file-list", screenshot=shot)
-            self._pending = {
-                "magnet": magnet, "segments": segments,
-                "files": files, "confirm_clicked": clicked_confirm,
-            }
-            return {
-                "ok": True, "completed": False, "files": files,
-                "folder": "/".join(segments) if segments else "根目录",
-            }
-
-    async def confirm_offline_task(self, selected: list[int]) -> dict:
-        """第二步：按用户勾选设置弹窗里的 checkbox，再点确认提交。"""
-        async with self._lock:
-            if self._pending is None:
-                raise XunleiError(
-                    "没有待确认的任务，请重新发起转存。", step="confirm-add")
-            page = await self._ensure_page()
-            pending = self._pending
-            try:
-                try:
-                    dialog_open = await page.evaluate(self._DIALOG_OPEN_JS)
-                except Exception:
-                    dialog_open = True
-                if not dialog_open:
-                    shot = await self._debug_shot(page, "apply-selection")
-                    raise XunleiError(
-                        "确认时弹窗已经关掉了，无法勾选文件（任务可能"
-                        "已在第一步直接提交，请看迅雷「传输列表」确认）。"
-                        f"已保存页面截图：{shot}",
-                        step="apply-selection", screenshot=shot)
-                res = await page.evaluate(
-                    self._APPLY_SELECTION_JS, selected)
-                if not res or res.get("total", 0) == 0:
-                    shot = await self._debug_shot(page, "apply-selection")
-                    raise XunleiError(
-                        f"弹窗里的文件列表不见了，已保存页面截图：{shot}",
-                        step="apply-selection", screenshot=shot)
-                await page.wait_for_timeout(600)
-                if not pending.get("confirm_clicked"):
-                    await self._click_first_text(
-                        page, CONFIRM_TEXTS, "confirm-add")
-                else:
-                    # 第一步已点过一次确认（触发解析），这次点的是保存/确定
-                    await self._click_first_text(
-                        page, ["保存", "确定", "确认", "立即下载"],
-                        "confirm-add")
-                await page.wait_for_timeout(3000)
-                message = await self._read_result(page)
-            finally:
-                self._pending = None
-            segments = pending["segments"]
-            return {
-                "ok": True,
-                "message": message or "离线任务已提交",
-                "folder": "/".join(segments) if segments else "根目录",
-                "selected": len(selected),
-            }
-
-    async def cancel_offline_task(self) -> dict:
-        """取消待确认的任务并关掉弹窗。"""
-        async with self._lock:
-            page = await self._ensure_page()
-            await self._close_dialog(page)
-            self._pending = None
-            return {"ok": True}
-
     # ---------- 转存后自动清理小文件 ----------
 
     async def _walk_children(
@@ -1197,8 +918,22 @@ class XunleiClient:
                     screenshot=shot,
                 )
 
-            await self._click_first_text(
-                page, CONFIRM_TEXTS, "confirm-add")
+            # 弹窗的确认按钮可能要等磁力解析一下才可点，最多等约 8 秒
+            await page.wait_for_timeout(1500)
+            clicked = None
+            for _ in range(4):
+                clicked = await self._try_click_texts(page, CONFIRM_TEXTS)
+                if clicked:
+                    break
+                await page.wait_for_timeout(2000)
+            if not clicked:
+                shot = await self._debug_shot(page, "confirm-add")
+                raise XunleiError(
+                    f"找不到确认按钮（已尝试：{' / '.join(CONFIRM_TEXTS)}），"
+                    f"已保存页面截图：{shot}",
+                    step="confirm-add",
+                    screenshot=shot,
+                )
             await page.wait_for_timeout(3000)
 
             message = await self._read_result(page)

@@ -6,10 +6,8 @@
   GET  /api/login/status    迅雷登录状态
   GET  /api/login/qr        登录二维码截图（PNG）
   POST /api/login/refresh   刷新登录二维码
-  POST /api/transfer        一键转存 {input, folder}（旧的一步接口）
-  POST /api/transfer/prepare  第一步：解析出种子文件列表供勾选
-  POST /api/transfer/confirm  第二步：按勾选 {selected} 提交
-  POST /api/transfer/cancel   取消待确认的转存
+  POST /api/search          搜索番号/关键词，返回结果列表供人工挑
+  POST /api/transfer        一键转存 {input, folder_path, cleanup, cleanup_mb}
   GET  /api/history         最近转存记录（本地数据库）
 """
 
@@ -51,7 +49,9 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.6.1 「搜索」按钮移到输入框旁边同行显示
 # → 1.6.2 修复勾选误伤主列表：文件扫描/勾选只在弹窗内进行
 # → 1.7.0 转存后自动清理：进新建的种子文件夹删小于阈值 MB 的文件
-APP_VERSION = "1.7.0"
+# → 1.8.0 移除手动勾选两步流程（网页版弹窗根本不给文件列表，勾选
+#         逻辑无用武之地且曾误伤主列表）：搜索挑一条 → 直接转存
+APP_VERSION = "1.8.0"
 
 
 @app.get("/api/health")
@@ -198,90 +198,6 @@ async def transfer(body: TransferIn) -> dict:
     }
 
 
-# 手动选择模式：第一步解析出的待确认任务信息（供第二步记历史用）
-_pending_info: dict = {}
-
-
-@app.post("/api/transfer/prepare")
-async def transfer_prepare(body: TransferIn) -> dict:
-    """第一步：解析磁力 + 让迅雷解析出种子文件列表，等用户勾选。"""
-    segments = list(body.folder_path) if body.folder_path else None
-    if segments is None:
-        single = (body.folder or config.TARGET_FOLDER or "").strip()
-        segments = [single] if single else []
-    folder = "/".join(segments)
-    try:
-        magnet = await resolve_to_magnet(body.input)
-    except ResolverError as exc:
-        db.record_transfer(body.input, "", "", folder, False, "resolve", str(exc))
-        return {"ok": False, "stage": "resolve", "message": str(exc)}
-    name = magnet_display_name(magnet) or (body.title or "")
-    try:
-        result = await client.start_offline_task(magnet, folder_path=segments)
-    except XunleiError as exc:
-        db.record_transfer(
-            body.input, magnet, name, folder, False, exc.step or "xunlei", str(exc))
-        return {"ok": False, "stage": exc.step or "xunlei",
-                "message": str(exc), "screenshot": exc.screenshot,
-                "magnet": magnet}
-    if result.get("completed"):
-        # 该弹窗没有文件选择这一步，任务已经直接建好
-        note = await _run_cleanup(
-            segments, name, body.cleanup, body.cleanup_mb)
-        message = str(result.get("message") or "") + note
-        db.record_transfer(body.input, magnet, name, folder, True, "", message)
-        return {**result, "message": message, "magnet": magnet, "name": name}
-    _pending_info.clear()
-    _pending_info.update(
-        {"input": body.input, "magnet": magnet, "name": name, "folder": folder,
-         "segments": segments, "cleanup": body.cleanup,
-         "cleanup_mb": body.cleanup_mb})
-    return {**result, "magnet": magnet, "name": name}
-
-
-class ConfirmIn(BaseModel):
-    selected: list[int]
-    cleanup: bool | None = None
-    cleanup_mb: int | None = None
-
-
-@app.post("/api/transfer/confirm")
-async def transfer_confirm(body: ConfirmIn) -> dict:
-    """第二步：按勾选提交离线任务。"""
-    info = dict(_pending_info)
-    try:
-        result = await client.confirm_offline_task(body.selected)
-    except XunleiError as exc:
-        db.record_transfer(
-            info.get("input", ""), info.get("magnet", ""), info.get("name", ""),
-            info.get("folder", ""), False, exc.step or "confirm", str(exc))
-        return {"ok": False, "stage": exc.step or "confirm",
-                "message": str(exc), "screenshot": exc.screenshot}
-    note = await _run_cleanup(
-        info.get("segments", []), info.get("name", ""),
-        body.cleanup if body.cleanup is not None
-        else bool(info.get("cleanup", True)),
-        body.cleanup_mb if body.cleanup_mb is not None
-        else int(info.get("cleanup_mb", 50)))
-    message = str(result.get("message") or "") + note
-    db.record_transfer(
-        info.get("input", ""), info.get("magnet", ""), info.get("name", ""),
-        info.get("folder", ""), True, "", message)
-    _pending_info.clear()
-    return {**result, "message": message,
-            "magnet": info.get("magnet", ""), "name": info.get("name", "")}
-
-
-@app.post("/api/transfer/cancel")
-async def transfer_cancel() -> dict:
-    """取消待确认的转存（关掉弹窗，不记历史）。"""
-    _pending_info.clear()
-    try:
-        return await client.cancel_offline_task()
-    except Exception as exc:
-        return {"ok": False, "message": f"取消失败：{exc}"}
-
-
 @app.get("/api/history")
 async def history(limit: int = 20) -> dict:
     return {"items": db.list_transfers(limit)}
@@ -369,7 +285,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <button id="btnGo" type="button">搜索</button>
     </div>
     <div id="searchBox" style="display:none;margin-top:12px">
-      <label>搜索结果（点一条即开始解析该条的文件列表）：</label>
+      <label>搜索结果（点一条即开始转存到当前目标文件夹）：</label>
       <div id="resultList" style="border:1px solid #e3e7eb;border-radius:8px;max-height:320px;overflow:auto"></div>
     </div>
     <label>目标文件夹（点文件夹进入，转存就存到当前打开的这一层）</label>
@@ -388,16 +304,6 @@ HTML_PAGE = """<!DOCTYPE html>
         style="width:70px;padding:4px 6px;border:1px solid #c9d1d9;border-radius:6px">
       MB 的文件（只清这次新建的种子文件夹，不动其他文件）
     </div>
-    <div id="selectBox" style="display:none;margin-top:16px">
-      <label>解析出以下文件，勾选要转存的（默认已勾选最大的一个）：</label>
-      <div id="fileList" style="border:1px solid #e3e7eb;border-radius:8px;max-height:300px;overflow:auto"></div>
-      <div class="hint" id="selInfo" style="margin-top:8px"></div>
-      <div style="margin-top:10px">
-        <button class="ghost" id="btnAll" type="button">全选</button>
-        <button class="ghost" id="btnBiggest" type="button">只选最大</button>
-        <button id="btnConfirm" type="button">确认转存</button>
-        <button class="ghost" id="btnCancelSel" type="button">取消</button>
-      </div>
     </div>
   </div>
 
@@ -551,122 +457,11 @@ async function loadFolders() {
 }
 $("btnFolders").onclick = loadFolders;
 
-let selFiles = [];
-
-function fmtSize(b) {
-  if (!b) return "";
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0, v = b;
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return v.toFixed(v >= 100 ? 0 : 1) + " " + u[i];
-}
-
-function renderSelInfo() {
-  const boxes = [...document.querySelectorAll(".selfile")];
-  const picked = boxes.filter((b) => b.checked);
-  const bytes = picked.reduce((s, b) => s + selFiles[parseInt(b.value, 10)].size_bytes, 0);
-  $("selInfo").textContent = "已选 " + picked.length + " / " + boxes.length +
-    " 个文件，共 " + fmtSize(bytes);
-}
-
-function showSelect(files) {
-  selFiles = files;
-  let big = 0;
-  files.forEach((f, i) => { if (f.size_bytes > files[big].size_bytes) big = i; });
-  const box = $("fileList");
-  box.innerHTML = "";
-  files.forEach((f, i) => {
-    const row = document.createElement("label");
-    row.style.cssText = "display:flex;gap:8px;align-items:flex-start;padding:8px 12px;border-bottom:1px solid #f0f2f4;cursor:pointer;font-size:14px";
-    const cb = document.createElement("input");
-    cb.type = "checkbox"; cb.className = "selfile"; cb.value = i;
-    cb.checked = (i === big);
-    cb.onchange = renderSelInfo;
-    const span = document.createElement("span");
-    span.textContent = f.name + "（" + (f.size || fmtSize(f.size_bytes)) + "）" +
-      (i === big ? " ← 最大" : "");
-    row.appendChild(cb); row.appendChild(span);
-    box.appendChild(row);
-  });
-  $("selectBox").style.display = "block";
-  renderSelInfo();
-}
-
-function hideSelect() { $("selectBox").style.display = "none"; selFiles = []; }
-
-$("btnAll").onclick = () => {
-  document.querySelectorAll(".selfile").forEach((b) => { b.checked = true; });
-  renderSelInfo();
-};
-$("btnBiggest").onclick = () => {
-  let big = 0;
-  selFiles.forEach((f, i) => { if (f.size_bytes > selFiles[big].size_bytes) big = i; });
-  document.querySelectorAll(".selfile").forEach((b) => {
-    b.checked = parseInt(b.value, 10) === big;
-  });
-  renderSelInfo();
-};
-$("btnCancelSel").onclick = async () => {
-  hideSelect();
-  $("btnGo").disabled = false;
-  log("已取消本次转存");
-  try { await fetch("/api/transfer/cancel", { method: "POST" }); } catch (e) {}
-};
-
-$("btnConfirm").onclick = async () => {
-  const selected = [...document.querySelectorAll(".selfile")]
-    .filter((b) => b.checked).map((b) => parseInt(b.value, 10));
-  if (!selected.length) { log("请至少勾选一个文件"); return; }
-  $("btnConfirm").disabled = true;
-  log("正在提交所选 " + selected.length + " 个文件…");
-  try {
-    const r = await fetch("/api/transfer/confirm", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ selected: selected,
-        cleanup: $("ckCleanup").checked,
-        cleanup_mb: parseInt($("inpCleanupMb").value, 10) || 50 })
-    });
-    const j = await r.json();
-    if (j.ok) {
-      log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」");
-      hideSelect();
-      $("btnGo").disabled = false;
-    } else {
-      log("✘ 提交失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
-      if (j.screenshot) log("调试截图：" + j.screenshot);
-    }
-  } catch (e) {
-    log("✘ 请求失败：" + e);
-  } finally {
-    $("btnConfirm").disabled = false;
-    loadHistory();
-  }
-};
-
-function showResults(results) {
-  const box = $("resultList");
-  box.innerHTML = "";
-  results.forEach((it) => {
-    const row = document.createElement("div");
-    row.style.cssText = "padding:9px 12px;border-bottom:1px solid #f0f2f4;cursor:pointer;font-size:14px";
-    row.onmouseover = () => { row.style.background = "#f2f7ff"; };
-    row.onmouseout = () => { row.style.background = ""; };
-    const meta = [it.size, it.date].filter(Boolean).join(" · ");
-    row.innerHTML = "<div>" + esc(it.title) + "</div>" +
-      (meta ? '<div class="hint">' + esc(meta) + "</div>" : "");
-    row.onclick = () => startPrepare(it.detail_url, it.title);
-    box.appendChild(row);
-  });
-  $("searchBox").style.display = "block";
-}
-
 async function startPrepare(input, title) {
   $("btnGo").disabled = true;
-  hideSelect();
-  log("开始解析：" + (title || input) + "（目标文件夹：" + pathText(targetPath) + "），正在获取种子文件列表…");
+  log("开始转存：" + (title || input) + "（目标文件夹：" + pathText(targetPath) + "）…");
   try {
-    const r = await fetch("/api/transfer/prepare", {
+    const r = await fetch("/api/transfer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ input: input, title: title || "", folder_path: targetPath,
@@ -675,21 +470,16 @@ async function startPrepare(input, title) {
     });
     const j = await r.json();
     if (j.magnet) log("磁力链接：" + j.magnet);
-    if (!j.ok) {
-      log("✘ 解析失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
-      if (j.screenshot) log("调试截图：" + j.screenshot);
-      $("btnGo").disabled = false;
-    } else if (j.completed) {
-      log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」（该任务没有文件选择步骤）");
-      $("btnGo").disabled = false;
+    if (j.ok) {
+      log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」");
     } else {
-      log("解析出 " + j.files.length + " 个文件，请在上方勾选后点「确认转存」");
-      showSelect(j.files);
+      log("✘ 转存失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
+      if (j.screenshot) log("调试截图：" + j.screenshot);
     }
   } catch (e) {
     log("✘ 请求失败：" + e);
-    $("btnGo").disabled = false;
   } finally {
+    $("btnGo").disabled = false;
     loadHistory();
   }
 }
@@ -702,7 +492,6 @@ $("btnGo").onclick = async () => {
     return;
   }
   $("btnGo").disabled = true;
-  hideSelect();
   $("searchBox").style.display = "none";
   log("正在搜索：" + input + " …");
   try {
