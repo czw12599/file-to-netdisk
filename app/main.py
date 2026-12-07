@@ -217,10 +217,10 @@ HTML_PAGE = """<!DOCTYPE html>
       <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证。验证页面链接单独打开是空白的（迅雷那边的问题，很多人都这样），只能走下面这套控制台流程，其实就是一次复制粘贴：</p>
       <ol class="hint" style="line-height:1.9; padding-left:20px; margin:6px 0">
         <li>把下面输入框里这一整行全部复制（点一下输入框，Ctrl+A 全选，Ctrl+C 复制）；</li>
-        <li>打开 <a href="https://i.xunlei.com" target="_blank" rel="noopener">i.xunlei.com</a>，按 Ctrl+Shift+J 打开控制台，点最下面带 &gt; 的输入行；</li>
+        <li>打开 <a href="https://i.xunlei.com/xlcaptcha/android.html" target="_blank" rel="noopener">i.xunlei.com/xlcaptcha/android.html</a>（注意是这个页面，不是迅雷首页，reviewCb 只在这个页面里有），按 Ctrl+Shift+J 打开控制台，点最下面带 &gt; 的输入行；</li>
         <li>如果控制台提示先输入 allow pasting，就打这几个字回车，再继续下一步；</li>
-        <li>Ctrl+V 粘贴那一整行，按回车，页面会跳到短信验证，把验证完成；</li>
-        <li>验证完不要刷新页面，回控制台找到输出的 creditkey，复制回来；</li>
+        <li>Ctrl+V 粘贴那一整行，按回车，页面中间会出现短信验证框，把验证完成；</li>
+        <li>验证完不要刷新页面，回控制台找 VERTIFY_SUCC_FUNC 那一行，复制里面的 creditkey，复制回来；</li>
         <li>把 creditkey 粘贴到下方保存，再点一次「登录 / 重新登录」。</li>
       </ol>
       <textarea id="reviewCall" rows="4" readonly></textarea>
