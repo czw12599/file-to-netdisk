@@ -203,12 +203,14 @@ HTML_PAGE = """<!DOCTYPE html>
       <p class="hint">当前账号：<span id="credCurrent">未设置</span>。账号密码只存放在飞牛的 data/db 里（文件权限 600），网页保存的优先于 .env。</p>
     </div>
     <div id="verifyBox" style="display:none; margin-top:10px">
-      <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证，按 OpenList 官方文档的流程操作：</p>
+      <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证。先试简单方式：点下面的验证页面链接，完成短信验证后回来直接点「登录 / 重新登录」（creditkey 程序已自动保存，用户名会自动切换为 +86 形式）：</p>
+      <p><a id="verifyLink" href="#" target="_blank" rel="noopener" style="font-size:15px">打开验证页面</a></p>
+      <p class="hint" style="color:#c0392b">如果简单方式不行，再按 OpenList 官方文档的控制台流程操作：</p>
       <ol class="hint" style="line-height:1.9; padding-left:20px; margin:6px 0">
         <li>复制下面这段验证数据；</li>
         <li>打开 <a href="https://i.xunlei.com" target="_blank" rel="noopener">i.xunlei.com</a>，按 F12 打开控制台，输入 reviewCb()，把验证数据粘贴到括号里，光标移到括号后面按回车；</li>
         <li>页面会跳到短信验证，完成验证后不要刷新，在控制台里找到输出的 creditkey；</li>
-        <li>把 creditkey 粘贴到下面保存（程序会自动把用户名切换成 +86 形式），再点一次「登录 / 重新登录」。</li>
+        <li>把 creditkey 粘贴到下面保存，再点一次「登录 / 重新登录」。</li>
       </ol>
       <pre id="reviewData"></pre>
       <div style="margin-top:10px">
@@ -263,6 +265,7 @@ function showStatus(j) {
   if (j.username_masked) $("credCurrent").textContent = j.username_masked;
   if (j.need_verify) {
     if (j.review_data) $("reviewData").textContent = JSON.stringify(j.review_data);
+    if (j.review_url) $("verifyLink").href = j.review_url;
     $("verifyBox").style.display = "block";
   } else if (j.logged_in) {
     $("verifyBox").style.display = "none";

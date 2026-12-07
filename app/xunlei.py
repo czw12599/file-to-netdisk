@@ -534,6 +534,14 @@ class XunleiClient:
         """主动完整登录一次（界面上的「登录 / 重新登录」按钮）。"""
         async with self._lock:
             self._load_store()
+            # 已有 creditkey 说明短信验证流程已经启动过：按文档规则，
+            # 验证之后要用 +86 形式登录，裸号在这里自动切换，
+            # 这样用户打开验证页面完成验证后直接点登录即可，
+            # 不必再手动粘贴 creditkey 走一遍切换。
+            if self._credit_key and re.fullmatch(r"1\d{10}", self._username):
+                self._username = "+86" + self._username
+                self._device_id = _md5(self._username + self._password)
+                self._save_store()
             try:
                 await self._full_login()
             except XunleiVerifyError as exc:
