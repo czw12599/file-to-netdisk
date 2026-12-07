@@ -21,10 +21,14 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 echo "==> 准备代码到 $DIR ..."
+MIRROR_REPO="https://ghfast.top/$REPO_URL"
 if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" pull --ff-only
+  if ! git -C "$DIR" pull --ff-only; then
+    echo "直连 GitHub 失败，改走国内镜像 ghfast.top 重试 ..."
+    git -C "$DIR" pull "$MIRROR_REPO" main
+  fi
 else
-  git clone "$REPO_URL" "$DIR"
+  git clone "$REPO_URL" "$DIR" || git clone "$MIRROR_REPO" "$DIR"
 fi
 cd "$DIR"
 
