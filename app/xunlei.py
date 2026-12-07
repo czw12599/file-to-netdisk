@@ -161,13 +161,16 @@ class XunleiClient:
         """打开网盘并进入登录界面；返回是否已经登录。"""
         await page.goto(PAN_URL, wait_until="domcontentloaded")
         try:
-            await page.wait_for_load_state("networkidle", timeout=8000)
+            await page.wait_for_load_state("networkidle", timeout=4000)
         except Exception:
             pass
         await page.wait_for_timeout(2000)
         logged_in, _ = await self._detect_login(page)
         if logged_in:
             return True
+        if "/login" in page.url:
+            # 已在登录页：不要去点「登录」按钮，那会提交空表单
+            return False
         # 未登录时页面通常已自动跳到登录页；若还停在主页，点一下登录入口
         for text in LOGIN_TEXTS:
             try:
@@ -185,16 +188,38 @@ class XunleiClient:
 
         要求边长 ≥ 90px：登录卡片右上角的扫码切换角标只有约 40px，
         也带 qr 类名，不能把它误当成二维码截下来。
+        先用 count() 快速排除不存在的元素，避免每个选择器都等满超时。
         """
         for frame in page.frames:
             for sel in QR_SELECTORS:
                 try:
                     el = frame.locator(sel).first
-                    if not await el.is_visible(timeout=500):
+                    if await el.count() == 0:
+                        continue
+                    if not await el.is_visible(timeout=300):
                         continue
                     box = await el.bounding_box()
                     if box and box["width"] >= 90 and box["height"] >= 90:
                         return el
+                except Exception:
+                    continue
+        # 兜底：页面右半侧、近正方形、90~280px 的 canvas/img
+        # （二维码常由无类名的 canvas 绘制，或用普通 img 显示）
+        for frame in page.frames:
+            for sel in ("canvas", "img"):
+                try:
+                    els = frame.locator(sel)
+                    for i in range(await els.count()):
+                        el = els.nth(i)
+                        box = await el.bounding_box()
+                        if (
+                            box
+                            and 90 <= box["width"] <= 280
+                            and 90 <= box["height"] <= 280
+                            and abs(box["width"] - box["height"]) <= 30
+                            and box["x"] > 500
+                        ):
+                            return el
                 except Exception:
                     continue
         return None
@@ -209,7 +234,10 @@ class XunleiClient:
         """
         if await self._find_qr_element(page) is not None:
             return
-        # 策略一：按卡片几何位置点右上角角标
+        # 策略一：按卡片几何位置点右上角角标。
+        # 卡片的特征是同时包含「手机验证码登录」页签和登录按钮：
+        # 从按钮向上找到第一个含该页签文案的祖先，就是卡片本身
+        # （只按尺寸找会先命中里面的表单，点偏到页签行上）。
         try:
             btn = page.get_by_role("button", name="登录").first
             handle = await btn.element_handle(timeout=3000)
@@ -218,8 +246,10 @@ class XunleiClient:
                     """el => {
                         let n = el;
                         while (n && n !== document.body) {
-                            const r = n.getBoundingClientRect();
-                            if (r.width >= 360 && r.height >= 280) return n;
+                            if (n.textContent
+                                && n.textContent.includes('手机验证码登录')) {
+                                return n;
+                            }
                             n = n.parentElement;
                         }
                         return null;
@@ -229,12 +259,14 @@ class XunleiClient:
                 if card_el is not None:
                     box = await card_el.bounding_box()
                     if box:
-                        await page.mouse.click(
-                            box["x"] + box["width"] - 22, box["y"] + 22
-                        )
-                        await page.wait_for_timeout(1800)
-                        if await self._find_qr_element(page) is not None:
-                            return
+                        for inset in (18, 26):
+                            await page.mouse.click(
+                                box["x"] + box["width"] - inset,
+                                box["y"] + inset,
+                            )
+                            await page.wait_for_timeout(1500)
+                            if await self._find_qr_element(page) is not None:
+                                return
         except Exception:
             pass
         # 策略二：点带 switch/corner/toggle 语义的小元素
@@ -262,13 +294,21 @@ class XunleiClient:
         """返回登录二维码截图 PNG（截不到二维码元素时返回整页截图）。"""
         async with self._lock:
             page = await self._ensure_page()
-            await self._goto_login(page)
-            await self._switch_to_qr_login(page)
-            for _ in range(5):
+            # 快路径：页面已停在登录页且二维码可见（自动刷新时走这里，
+            # 不再重新导航，几秒就能返回）
+            if "/login" in page.url:
                 el = await self._find_qr_element(page)
                 if el is not None:
                     return await el.screenshot()
-                await page.wait_for_timeout(1500)
+            await self._goto_login(page)
+            await self._switch_to_qr_login(page)
+            for _ in range(4):
+                el = await self._find_qr_element(page)
+                if el is not None:
+                    return await el.screenshot()
+                await page.wait_for_timeout(1200)
+            # 兜底整页截图，同时存一份到 debug 目录便于事后排查
+            await self._debug_shot(page, "qr-fallback")
             return await page.screenshot(full_page=False)
 
     async def login_refresh(self) -> dict:
