@@ -11,8 +11,12 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 PROFILE_DIR = DATA_DIR / "profile"
 DEBUG_DIR = DATA_DIR / "debug"
 
+# 数据库目录：转存记录的 SQLite 文件，宿主机上是 ./data/db/transfers.db
+DB_DIR = DATA_DIR / "db"
+DB_PATH = DB_DIR / "transfers.db"
+
 # 磁力搜索数据源基址，URL 中用 {query} 作为关键词占位符。
-# 默认使用无极磁力（ØMagnet）：搜索页 → 第一条结果详情页 → 提取 magnet。
+# 默认使用无极磁力（ØMagnet）：搜索页 → 挑文件最大的结果进详情页 → 提取 magnet。
 # 该站域名会轮换，失效时到官方发布页 https://cili.st/ 查最新域名，
 # 然后用环境变量 MAGNET_SEARCH_BASE 覆盖即可，例如：
 #   MAGNET_SEARCH_BASE=https://0cili.eu/search?q={query}
