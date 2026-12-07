@@ -180,24 +180,94 @@ class XunleiClient:
                 continue
         return False
 
-    async def login_qr_png(self) -> bytes:
-        """返回登录二维码截图 PNG（截不到二维码元素时返回整页截图）。
+    async def _find_qr_element(self, page: Page):
+        """在主页面和所有子 frame 里找真正的二维码元素。
 
-        登录框可能在 iframe 里，所以主页面和所有子 frame 都要找；
-        页面加载慢时多轮询几秒再放弃。
+        要求边长 ≥ 90px：登录卡片右上角的扫码切换角标只有约 40px，
+        也带 qr 类名，不能把它误当成二维码截下来。
         """
+        for frame in page.frames:
+            for sel in QR_SELECTORS:
+                try:
+                    el = frame.locator(sel).first
+                    if not await el.is_visible(timeout=500):
+                        continue
+                    box = await el.bounding_box()
+                    if box and box["width"] >= 90 and box["height"] >= 90:
+                        return el
+                except Exception:
+                    continue
+        return None
+
+    async def _switch_to_qr_login(self, page: Page) -> None:
+        """把登录卡片切到扫码登录模式。
+
+        迅雷登录页默认是手机验证码 / 密码登录，二维码要先点登录卡片
+        右上角的角标（扫码图标）才会出现。角标没有稳定文案/类名，
+        所以按卡片几何位置点：从「登录」按钮向上找到卡片容器，
+        点它右上角内侧约 22px 处；再用带 switch/corner 语义的小元素兜底。
+        """
+        if await self._find_qr_element(page) is not None:
+            return
+        # 策略一：按卡片几何位置点右上角角标
+        try:
+            btn = page.get_by_role("button", name="登录").first
+            handle = await btn.element_handle(timeout=3000)
+            if handle is not None:
+                card = await handle.evaluate_handle(
+                    """el => {
+                        let n = el;
+                        while (n && n !== document.body) {
+                            const r = n.getBoundingClientRect();
+                            if (r.width >= 360 && r.height >= 280) return n;
+                            n = n.parentElement;
+                        }
+                        return null;
+                    }"""
+                )
+                card_el = card.as_element() if card else None
+                if card_el is not None:
+                    box = await card_el.bounding_box()
+                    if box:
+                        await page.mouse.click(
+                            box["x"] + box["width"] - 22, box["y"] + 22
+                        )
+                        await page.wait_for_timeout(1800)
+                        if await self._find_qr_element(page) is not None:
+                            return
+        except Exception:
+            pass
+        # 策略二：点带 switch/corner/toggle 语义的小元素
+        for sel in ('[class*="switch"]', '[class*="corner"]', '[class*="toggle"]'):
+            for frame in page.frames:
+                try:
+                    els = frame.locator(sel)
+                    for i in range(await els.count()):
+                        el = els.nth(i)
+                        box = await el.bounding_box()
+                        if (
+                            box
+                            and box["width"] <= 72
+                            and box["height"] <= 72
+                            and box["x"] > 720
+                        ):
+                            await el.click()
+                            await page.wait_for_timeout(1800)
+                            if await self._find_qr_element(page) is not None:
+                                return
+                except Exception:
+                    continue
+
+    async def login_qr_png(self) -> bytes:
+        """返回登录二维码截图 PNG（截不到二维码元素时返回整页截图）。"""
         async with self._lock:
             page = await self._ensure_page()
             await self._goto_login(page)
+            await self._switch_to_qr_login(page)
             for _ in range(5):
-                for frame in page.frames:
-                    for sel in QR_SELECTORS:
-                        try:
-                            el = frame.locator(sel).first
-                            if await el.is_visible(timeout=600):
-                                return await el.screenshot()
-                        except Exception:
-                            continue
+                el = await self._find_qr_element(page)
+                if el is not None:
+                    return await el.screenshot()
                 await page.wait_for_timeout(1500)
             return await page.screenshot(full_page=False)
 
