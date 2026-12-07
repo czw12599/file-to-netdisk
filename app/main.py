@@ -20,7 +20,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import config, db
-from .resolver import ResolverError, magnet_display_name, resolve_to_magnet
+from .resolver import (
+    ResolverError,
+    magnet_display_name,
+    resolve_to_magnet,
+    search_magnets,
+)
 from .xunlei import XunleiError, client
 
 
@@ -42,7 +47,8 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.4.0 按实拍页面改「添加」按钮开离线任务弹窗（旧「云添加」已不存在）
 # → 1.4.1 标题改为「磁力搜索一键转存网盘」
 # → 1.5.0 手动选择文件：先解析种子文件列表，用户勾选后再提交
-APP_VERSION = "1.5.0"
+# → 1.6.0 改为搜索优先：先列搜索结果人工挑一条，再解析其文件列表
+APP_VERSION = "1.6.0"
 
 
 @app.get("/api/health")
@@ -98,6 +104,21 @@ class TransferIn(BaseModel):
     input: str
     folder: str | None = None
     folder_path: list[str] | None = None
+    title: str | None = None  # 搜索结果的标题，磁力无 dn 时用作显示名
+
+
+class SearchIn(BaseModel):
+    query: str
+
+
+@app.post("/api/search")
+async def search(body: SearchIn) -> dict:
+    """搜索番号/关键词，返回结果列表供用户手动选择（不自动挑）。"""
+    try:
+        results = await search_magnets(body.query)
+    except ResolverError as exc:
+        return {"ok": False, "message": str(exc), "results": []}
+    return {"ok": True, "results": results}
 
 
 @app.post("/api/transfer")
@@ -165,7 +186,7 @@ async def transfer_prepare(body: TransferIn) -> dict:
     except ResolverError as exc:
         db.record_transfer(body.input, "", "", folder, False, "resolve", str(exc))
         return {"ok": False, "stage": "resolve", "message": str(exc)}
-    name = magnet_display_name(magnet)
+    name = magnet_display_name(magnet) or (body.title or "")
     try:
         result = await client.start_offline_task(magnet, folder_path=segments)
     except XunleiError as exc:
@@ -299,8 +320,12 @@ HTML_PAGE = """<!DOCTYPE html>
 
   <div class="card">
     <h2>一键转存</h2>
-    <label for="inp">番号 / 关键词 / 磁力链接</label>
+    <label for="inp">搜索番号 / 关键词（也可直接粘贴磁力链接）</label>
     <input type="text" id="inp" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
+    <div id="searchBox" style="display:none;margin-top:12px">
+      <label>搜索结果（点一条即开始解析该条的文件列表）：</label>
+      <div id="resultList" style="border:1px solid #e3e7eb;border-radius:8px;max-height:320px;overflow:auto"></div>
+    </div>
     <label>目标文件夹（点文件夹进入，转存就存到当前打开的这一层）</label>
     <div id="crumbs"></div>
     <div id="folderList"><div class="hint" style="padding:10px 12px">登录后点「加载文件夹」读取网盘目录</div></div>
@@ -309,7 +334,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <span class="hint" id="folderTarget"></span>
     </div>
     <div style="margin-top:16px">
-      <button id="btnGo">一键转存</button>
+      <button id="btnGo">搜索</button>
     </div>
     <div id="selectBox" style="display:none;margin-top:16px">
       <label>解析出以下文件，勾选要转存的（默认已勾选最大的一个）：</label>
@@ -565,17 +590,32 @@ $("btnConfirm").onclick = async () => {
   }
 };
 
-$("btnGo").onclick = async () => {
-  const input = $("inp").value.trim();
-  if (!input) { log("请先输入番号、关键词或磁力链接"); return; }
+function showResults(results) {
+  const box = $("resultList");
+  box.innerHTML = "";
+  results.forEach((it) => {
+    const row = document.createElement("div");
+    row.style.cssText = "padding:9px 12px;border-bottom:1px solid #f0f2f4;cursor:pointer;font-size:14px";
+    row.onmouseover = () => { row.style.background = "#f2f7ff"; };
+    row.onmouseout = () => { row.style.background = ""; };
+    const meta = [it.size, it.date].filter(Boolean).join(" · ");
+    row.innerHTML = "<div>" + esc(it.title) + "</div>" +
+      (meta ? '<div class="hint">' + esc(meta) + "</div>" : "");
+    row.onclick = () => startPrepare(it.detail_url, it.title);
+    box.appendChild(row);
+  });
+  $("searchBox").style.display = "block";
+}
+
+async function startPrepare(input, title) {
   $("btnGo").disabled = true;
   hideSelect();
-  log("开始解析：" + input + "（目标文件夹：" + pathText(targetPath) + "），正在获取种子文件列表…");
+  log("开始解析：" + (title || input) + "（目标文件夹：" + pathText(targetPath) + "），正在获取种子文件列表…");
   try {
     const r = await fetch("/api/transfer/prepare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: input, folder_path: targetPath })
+      body: JSON.stringify({ input: input, title: title || "", folder_path: targetPath })
     });
     const j = await r.json();
     if (j.magnet) log("磁力链接：" + j.magnet);
@@ -595,6 +635,37 @@ $("btnGo").onclick = async () => {
     $("btnGo").disabled = false;
   } finally {
     loadHistory();
+  }
+}
+
+$("btnGo").onclick = async () => {
+  const input = $("inp").value.trim();
+  if (!input) { log("请先输入番号、关键词或磁力链接"); return; }
+  if (input.toLowerCase().startsWith("magnet:?")) {
+    startPrepare(input, "");
+    return;
+  }
+  $("btnGo").disabled = true;
+  hideSelect();
+  $("searchBox").style.display = "none";
+  log("正在搜索：" + input + " …");
+  try {
+    const r = await fetch("/api/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: input })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      log("✘ 搜索失败：" + (j.message || "未知错误"));
+    } else {
+      log("搜到 " + j.results.length + " 条结果，点下面任意一条开始转存（会存到当前选定的目标文件夹）");
+      showResults(j.results);
+    }
+  } catch (e) {
+    log("✘ 搜索请求失败：" + e);
+  } finally {
+    $("btnGo").disabled = false;
   }
 };
 
