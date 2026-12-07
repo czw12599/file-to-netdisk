@@ -102,6 +102,11 @@ http://<服务器IP>:7280
 
 ## 注意事项
 
+- 构建用的下载源均为国内直连镜像：基础镜像走 DaoCloud、pip 与
+  Debian 软件源走清华、Chromium 走 npmmirror、一键脚本拉代码优先
+  ghfast.top。Playwright 因此固定在 1.57.x（npmmirror 同步到的
+  最新完整版本，对应的 Chromium 在镜像里有 x86_64 完整包）。
+
 - **迅雷没有官方接口**，本项目靠 Playwright 操作网盘网页实现，
   属于网页自动化。迅雷页面改版后，按钮文案 / 页面结构变化可能导致
   自动化失效，届时对照 `data/debug/` 里的截图，调整
