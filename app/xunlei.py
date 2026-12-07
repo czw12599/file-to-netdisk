@@ -334,6 +334,67 @@ class XunleiClient:
             logged_in = await self._goto_login(page)
             return {"ok": True, "logged_in": logged_in}
 
+    # ---------- 文件夹浏览（给网页端选目标文件夹用） ----------
+
+    # 在网盘文件列表里找文件夹：文件夹图标（img src 或 class 带 folder）
+    # 所在的行/格子里，第一个不像日期/大小的文本就是文件夹名。
+    _LIST_FOLDERS_JS = r"""
+    () => {
+      const out = [];
+      const seen = new Set();
+      const visible = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const looksLikeMeta = (t) =>
+        /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(t)
+        || /^\d{1,2}:\d{2}/.test(t)
+        || /^\d+(\.\d+)?\s*(B|KB|MB|GB|TB)$/i.test(t)
+        || t === '-' || t === '—';
+      const icons = document.querySelectorAll(
+        'img[src*="folder" i], [class*="folder" i]');
+      for (const ic of icons) {
+        if (!visible(ic)) continue;
+        let row = ic;
+        for (let i = 0; i < 8 && row.parentElement; i++) {
+          row = row.parentElement;
+          const texts = [...row.querySelectorAll('*')]
+            .filter((e) => e.childElementCount === 0)
+            .map((e) => (e.textContent || '').trim())
+            .filter((t) => t && t.length <= 120 && !looksLikeMeta(t));
+          if (texts.length) {
+            const name = texts[0];
+            if (!seen.has(name)) { seen.add(name); out.push(name); }
+            break;
+          }
+        }
+      }
+      return out;
+    }
+    """
+
+    async def list_folders(self, path: list[str]) -> dict:
+        """列出网盘里某个路径下的文件夹（path 是逐级文件夹名）。"""
+        async with self._lock:
+            page = await self._ensure_page()
+            await page.goto(PAN_URL, wait_until="domcontentloaded")
+            await page.wait_for_timeout(2500)
+            logged_in, detail = await self._detect_login(page)
+            if not logged_in:
+                raise XunleiError(
+                    f"未登录迅雷网盘（{detail}），请先扫码登录。", step="login")
+            for seg in path:
+                await self._enter_folder(page, seg)
+            try:
+                names = await page.evaluate(self._LIST_FOLDERS_JS)
+            except Exception:
+                names = []
+            return {
+                "ok": True,
+                "path": path,
+                "folders": [{"name": n} for n in (names or [])],
+            }
+
     # ---------- 云添加（离线下载） ----------
 
     async def _click_first_text(self, page: Page, texts: list[str],
@@ -416,8 +477,19 @@ class XunleiClient:
                 continue
         return ""
 
-    async def add_offline_task(self, magnet: str, folder: str = "") -> dict:
-        """在迅雷网盘里提交一个磁力离线任务，可选先进入目标文件夹。"""
+    async def add_offline_task(
+        self,
+        magnet: str,
+        folder: str = "",
+        folder_path: list[str] | None = None,
+    ) -> dict:
+        """在迅雷网盘里提交一个磁力离线任务，可选先进入目标文件夹。
+
+        folder_path 是逐级文件夹名（如 ["电影", "2024"]）；不给时把
+        单个 folder 当作一级文件夹名，保持旧调用兼容。
+        """
+        segments = list(folder_path) if folder_path else (
+            [folder] if folder else [])
         async with self._lock:
             page = await self._ensure_page()
             await page.goto(PAN_URL, wait_until="domcontentloaded")
@@ -433,8 +505,8 @@ class XunleiClient:
                     screenshot=shot,
                 )
 
-            if folder:
-                await self._enter_folder(page, folder)
+            for seg in segments:
+                await self._enter_folder(page, seg)
 
             await self._click_first_text(
                 page, ADD_BUTTON_TEXTS, "open-add-dialog")
@@ -456,7 +528,7 @@ class XunleiClient:
             return {
                 "ok": True,
                 "message": message or "离线任务已提交",
-                "folder": folder or "根目录",
+                "folder": "/".join(segments) if segments else "根目录",
             }
 
 

@@ -65,14 +65,34 @@ async def login_refresh() -> dict:
     return await client.login_refresh()
 
 
+@app.get("/api/folders")
+async def folders(path: str = "") -> dict:
+    """列出网盘某路径下的文件夹，path 用 / 分隔（如 /电影/2024）。"""
+    segments = [s for s in path.split("/") if s.strip()]
+    try:
+        return await client.list_folders(segments)
+    except XunleiError as exc:
+        return {"ok": False, "stage": exc.step or "folders",
+                "message": str(exc), "path": segments, "folders": []}
+    except Exception as exc:
+        return {"ok": False, "stage": "folders",
+                "message": f"读取文件夹失败：{exc}", "path": segments,
+                "folders": []}
+
+
 class TransferIn(BaseModel):
     input: str
     folder: str | None = None
+    folder_path: list[str] | None = None
 
 
 @app.post("/api/transfer")
 async def transfer(body: TransferIn) -> dict:
-    folder = (body.folder or config.TARGET_FOLDER or "").strip()
+    segments = list(body.folder_path) if body.folder_path else None
+    if segments is None:
+        single = (body.folder or config.TARGET_FOLDER or "").strip()
+        segments = [single] if single else []
+    folder = "/".join(segments)
 
     # 第一步：把输入解析成磁力链接
     try:
@@ -85,7 +105,8 @@ async def transfer(body: TransferIn) -> dict:
 
     # 第二步：在迅雷网盘里提交离线任务
     try:
-        result = await client.add_offline_task(magnet, folder)
+        result = await client.add_offline_task(
+            magnet, folder_path=segments)
     except XunleiError as exc:
         db.record_transfer(
             body.input, magnet, name, folder, False, exc.step or "xunlei", str(exc)
@@ -157,6 +178,15 @@ HTML_PAGE = """<!DOCTYPE html>
     font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
     min-height: 120px; white-space: pre-wrap; word-break: break-all; }
   .hint { color: #888; font-size: 13px; margin-top: 8px; }
+  #crumbs { font-size: 14px; margin: 6px 0; }
+  #crumbs a { color: #2f7cf6; cursor: pointer; }
+  #folderList { border: 1px solid #e3e7eb; border-radius: 8px;
+    max-height: 220px; overflow: auto; }
+  .frow { padding: 9px 12px; font-size: 15px; cursor: pointer;
+    border-bottom: 1px solid #f0f2f4; }
+  .frow:last-child { border-bottom: 0; }
+  .frow:hover { background: #f2f7ff; }
+  .frow .go { float: right; color: #2f7cf6; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -185,8 +215,13 @@ HTML_PAGE = """<!DOCTYPE html>
     <h2>一键转存</h2>
     <label for="inp">番号 / 关键词 / 磁力链接</label>
     <input type="text" id="inp" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
-    <label for="folder">目标文件夹（可空，空 = 网盘根目录）</label>
-    <input type="text" id="folder" placeholder="例如：电影">
+    <label>目标文件夹（点文件夹进入，转存就存到当前打开的这一层）</label>
+    <div id="crumbs"></div>
+    <div id="folderList"><div class="hint" style="padding:10px 12px">登录后点「加载文件夹」读取网盘目录</div></div>
+    <div style="margin-top:10px">
+      <button class="ghost" id="btnFolders" type="button">加载文件夹</button>
+      <span class="hint" id="folderTarget"></span>
+    </div>
     <div style="margin-top:16px">
       <button id="btnGo">一键转存</button>
     </div>
@@ -224,7 +259,10 @@ async function checkStatus() {
     const j = await r.json();
     $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
     $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
-    if (j.logged_in) stopQr();
+    if (j.logged_in) {
+      stopQr();
+      if (!foldersLoaded) loadFolders();
+    }
     return j.logged_in;
   } catch (e) {
     $("loginText").textContent = "状态检查失败：" + e;
@@ -281,17 +319,74 @@ $("btnQrRefresh").onclick = async () => {
   loadQr();
 };
 
+let curPath = [];
+let targetPath = [];
+let foldersLoaded = false;
+
+function pathText(p) { return p.length ? p.join(" / ") : "根目录"; }
+
+function renderCrumbs() {
+  const box = $("crumbs");
+  let html = '<a data-i="-1">根目录</a>';
+  curPath.forEach((seg, i) => {
+    html += ' / <a data-i="' + i + '">' + esc(seg) + '</a>';
+  });
+  box.innerHTML = html;
+  box.querySelectorAll("a").forEach((a) => {
+    a.onclick = () => {
+      const i = parseInt(a.getAttribute("data-i"), 10);
+      curPath = (i < 0) ? [] : curPath.slice(0, i + 1);
+      targetPath = curPath.slice();
+      loadFolders();
+    };
+  });
+  $("folderTarget").textContent = "将保存到：" + pathText(targetPath);
+}
+
+async function loadFolders() {
+  renderCrumbs();
+  const box = $("folderList");
+  box.innerHTML = '<div class="hint" style="padding:10px 12px">正在读取文件夹…</div>';
+  try {
+    const r = await fetch("/api/folders?path=" + encodeURIComponent("/" + curPath.join("/")));
+    const j = await r.json();
+    if (!j.ok) {
+      box.innerHTML = '<div class="hint" style="padding:10px 12px;color:#c0392b">' + esc(j.message || "读取失败") + '</div>';
+      return;
+    }
+    foldersLoaded = true;
+    if (!j.folders || !j.folders.length) {
+      box.innerHTML = '<div class="hint" style="padding:10px 12px">（这里没有子文件夹，转存将保存到当前文件夹）</div>';
+      return;
+    }
+    box.innerHTML = "";
+    j.folders.forEach((f) => {
+      const row = document.createElement("div");
+      row.className = "frow";
+      row.innerHTML = "📁 " + esc(f.name) + '<span class="go">进入 ›</span>';
+      row.onclick = () => {
+        curPath = curPath.concat([f.name]);
+        targetPath = curPath.slice();
+        loadFolders();
+      };
+      box.appendChild(row);
+    });
+  } catch (e) {
+    box.innerHTML = '<div class="hint" style="padding:10px 12px;color:#c0392b">读取文件夹失败：' + esc(String(e)) + '</div>';
+  }
+}
+$("btnFolders").onclick = loadFolders;
+
 $("btnGo").onclick = async () => {
   const input = $("inp").value.trim();
-  const folder = $("folder").value.trim();
   if (!input) { log("请先输入番号、关键词或磁力链接"); return; }
   $("btnGo").disabled = true;
-  log("开始转存：" + input + (folder ? "（目标文件夹：" + folder + "）" : ""));
+  log("开始转存：" + input + "（目标文件夹：" + pathText(targetPath) + "）");
   try {
     const r = await fetch("/api/transfer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: input, folder: folder })
+      body: JSON.stringify({ input: input, folder_path: targetPath })
     });
     const j = await r.json();
     if (j.magnet) log("磁力链接：" + j.magnet);
@@ -333,6 +428,7 @@ async function loadHistory() {
 }
 $("btnHistory").onclick = loadHistory;
 
+renderCrumbs();
 checkStatus();
 loadHistory();
 </script>
