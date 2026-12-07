@@ -1,0 +1,255 @@
+"""文件一键转成网盘：FastAPI 入口。
+
+接口：
+  GET  /                    中文 Web 界面
+  GET  /api/health          健康检查
+  GET  /api/login/status    迅雷登录状态
+  GET  /api/login/qr        登录二维码截图（PNG）
+  POST /api/login/refresh   刷新登录二维码
+  POST /api/transfer        一键转存 {input, folder}
+"""
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel
+
+from . import config
+from .resolver import ResolverError, magnet_display_name, resolve_to_magnet
+from .xunlei import XunleiError, client
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    await client.close()
+
+
+app = FastAPI(title="文件一键转成网盘", lifespan=lifespan)
+
+
+@app.get("/api/health")
+async def health() -> dict:
+    return {"ok": True}
+
+
+@app.get("/api/login/status")
+async def login_status() -> dict:
+    try:
+        return await client.login_status()
+    except Exception as exc:  # 浏览器启动失败等
+        return {"logged_in": False, "detail": f"检查失败：{exc}", "url": ""}
+
+
+@app.get("/api/login/qr")
+async def login_qr() -> Response:
+    png = await client.login_qr_png()
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/login/refresh")
+async def login_refresh() -> dict:
+    return await client.login_refresh()
+
+
+class TransferIn(BaseModel):
+    input: str
+    folder: str | None = None
+
+
+@app.post("/api/transfer")
+async def transfer(body: TransferIn) -> dict:
+    folder = (body.folder or config.TARGET_FOLDER or "").strip()
+
+    # 第一步：把输入解析成磁力链接
+    try:
+        magnet = await resolve_to_magnet(body.input)
+    except ResolverError as exc:
+        return {"ok": False, "stage": "resolve", "message": str(exc)}
+
+    # 第二步：在迅雷网盘里提交离线任务
+    try:
+        result = await client.add_offline_task(magnet, folder)
+    except XunleiError as exc:
+        return {
+            "ok": False,
+            "stage": exc.step or "xunlei",
+            "message": str(exc),
+            "screenshot": exc.screenshot,
+            "magnet": magnet,
+        }
+    return {
+        **result,
+        "magnet": magnet,
+        "name": magnet_display_name(magnet),
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index() -> str:
+    return HTML_PAGE
+
+
+HTML_PAGE = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件一键转成网盘</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+         background: #f4f6f8; color: #222; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 24px; margin: 8px 0 4px; }
+  .sub { color: #666; font-size: 14px; margin-bottom: 20px; }
+  .card { background: #fff; border: 1px solid #e3e7eb; border-radius: 10px;
+          padding: 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 16px; margin: 0 0 12px; }
+  label { display: block; font-size: 14px; color: #444; margin: 10px 0 6px; }
+  input[type="text"] { width: 100%; padding: 10px 12px; font-size: 15px;
+    border: 1px solid #c9d1d9; border-radius: 8px; outline: none; }
+  input[type="text"]:focus { border-color: #2f7cf6; }
+  button { background: #2f7cf6; color: #fff; border: 0; border-radius: 8px;
+    padding: 10px 22px; font-size: 15px; cursor: pointer; }
+  button:disabled { background: #9db9dd; cursor: wait; }
+  button.ghost { background: #eef2f7; color: #2f4b7a; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    background: #c0392b; vertical-align: middle; margin-right: 6px; }
+  .dot.on { background: #27ae60; }
+  #qrBox { display: none; margin-top: 12px; text-align: center; }
+  #qrBox img { max-width: 320px; width: 100%; border: 1px solid #e3e7eb;
+    border-radius: 8px; background: #fff; }
+  #log { background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 12px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
+    min-height: 120px; white-space: pre-wrap; word-break: break-all; }
+  .hint { color: #888; font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>文件一键转成网盘</h1>
+  <div class="sub">输入番号 / 关键词或直接粘贴磁力链接，一键转存到迅雷网盘。</div>
+
+  <div class="card">
+    <h2>迅雷账号</h2>
+    <div><span class="dot" id="loginDot"></span><span id="loginText">正在检查登录状态…</span></div>
+    <div style="margin-top:12px">
+      <button class="ghost" id="btnLogin">登录迅雷（扫码）</button>
+      <button class="ghost" id="btnStatus">刷新状态</button>
+    </div>
+    <div id="qrBox">
+      <p class="hint">用迅雷 App 扫一扫下面的二维码登录（截图约 25 秒自动刷新一次）</p>
+      <img id="qrImg" alt="登录二维码">
+      <div style="margin-top:10px">
+        <button class="ghost" id="btnQrRefresh">刷新二维码</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>一键转存</h2>
+    <label for="inp">番号 / 关键词 / 磁力链接</label>
+    <input type="text" id="inp" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
+    <label for="folder">目标文件夹（可空，空 = 网盘根目录）</label>
+    <input type="text" id="folder" placeholder="例如：电影">
+    <div style="margin-top:16px">
+      <button id="btnGo">一键转存</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>任务日志</h2>
+    <div id="log">（暂无任务）</div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let qrTimer = null, statusTimer = null;
+
+function log(msg) {
+  const el = $("log");
+  const line = "[" + new Date().toLocaleTimeString() + "] " + msg;
+  el.textContent = (el.textContent === "（暂无任务）") ? line : el.textContent + "\\n" + line;
+  el.scrollTop = el.scrollHeight;
+}
+
+async function checkStatus() {
+  try {
+    const r = await fetch("/api/login/status");
+    const j = await r.json();
+    $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
+    $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
+    if (j.logged_in) stopQr();
+    return j.logged_in;
+  } catch (e) {
+    $("loginText").textContent = "状态检查失败：" + e;
+    return false;
+  }
+}
+
+function loadQr() { $("qrImg").src = "/api/login/qr?t=" + Date.now(); }
+
+function startQr() {
+  $("qrBox").style.display = "block";
+  loadQr();
+  stopQrTimers();
+  qrTimer = setInterval(loadQr, 25000);
+  statusTimer = setInterval(checkStatus, 5000);
+}
+function stopQrTimers() {
+  if (qrTimer) clearInterval(qrTimer);
+  if (statusTimer) clearInterval(statusTimer);
+  qrTimer = statusTimer = null;
+}
+function stopQr() {
+  stopQrTimers();
+  $("qrBox").style.display = "none";
+}
+
+$("btnLogin").onclick = startQr;
+$("btnStatus").onclick = checkStatus;
+$("btnQrRefresh").onclick = async () => {
+  await fetch("/api/login/refresh", { method: "POST" });
+  loadQr();
+};
+
+$("btnGo").onclick = async () => {
+  const input = $("inp").value.trim();
+  const folder = $("folder").value.trim();
+  if (!input) { log("请先输入番号、关键词或磁力链接"); return; }
+  $("btnGo").disabled = true;
+  log("开始转存：" + input + (folder ? "（目标文件夹：" + folder + "）" : ""));
+  try {
+    const r = await fetch("/api/transfer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: input, folder: folder })
+    });
+    const j = await r.json();
+    if (j.magnet) log("磁力链接：" + j.magnet);
+    if (j.name) log("文件名：" + j.name);
+    if (j.ok) {
+      log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」");
+    } else {
+      log("✘ 转存失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
+      if (j.screenshot) log("调试截图：" + j.screenshot);
+    }
+  } catch (e) {
+    log("✘ 请求失败：" + e);
+  } finally {
+    $("btnGo").disabled = false;
+  }
+};
+
+checkStatus();
+</script>
+</body>
+</html>
+"""

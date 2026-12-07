@@ -1,0 +1,315 @@
+"""迅雷网盘网页自动化（登录、扫码、云添加离线任务）。
+
+迅雷没有开放的官方接口，只能通过 Playwright 操作 pan.xunlei.com 网页。
+登录态保存在持久化浏览器 profile（/data/profile）里，扫码登录一次后
+长期有效，容器重启不用重新登录。
+
+注意：页面改版后下面的文案候选 / 选择器可能失效。自动化卡住时会在
+/data/debug/ 里留下当时的页面截图，对照截图调整候选列表即可。
+"""
+
+import asyncio
+import time
+
+from playwright.async_api import (
+    BrowserContext,
+    Page,
+    Playwright,
+    async_playwright,
+)
+
+from . import config
+
+PAN_URL = config.XUNLEI_PAN_URL
+
+# ---- 页面文案候选（按优先级依次尝试，改版时改这里） ----
+ADD_BUTTON_TEXTS = ["云添加", "添加链接", "添加离线任务", "新建任务", "离线下载"]
+CONFIRM_TEXTS = ["确定", "添加", "开始下载", "立即添加", "确认"]
+SUCCESS_TEXTS = ["添加成功", "创建成功", "已添加", "任务已创建"]
+LOGIN_TEXTS = ["登录", "立即登录", "扫码登录"]
+FAIL_TEXTS = ["添加失败", "链接无效", "无法下载", "包含违规内容"]
+
+# 已登录时主界面常见的元素特征（任一可见即视为已登录）
+LOGGED_IN_SELECTORS = [
+    '[class*="file-list"]',
+    '[class*="avatar"]',
+    "text=我的网盘",
+    "text=云添加",
+    "text=新建",
+]
+
+# 二维码元素候选（扫码登录区域）
+QR_SELECTORS = [
+    'canvas[class*="qr"]',
+    'img[class*="qr"]',
+    '[class*="qrcode"] canvas',
+    '[class*="qr-code"] img',
+    'div[class*="scan"] canvas',
+    'div[class*="scan"] img',
+]
+
+
+class XunleiError(Exception):
+    """自动化失败。step 表示卡在哪一步，screenshot 是调试截图路径。"""
+
+    def __init__(self, message: str, step: str | None = None,
+                 screenshot: str | None = None):
+        super().__init__(message)
+        self.step = step
+        self.screenshot = screenshot
+
+
+class XunleiClient:
+    """单例浏览器客户端：全局共用一个持久化 context，所有操作串行执行。"""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._pw: Playwright | None = None
+        self._ctx: BrowserContext | None = None
+        self._page: Page | None = None
+
+    # ---------- 基础设施 ----------
+
+    async def _ensure_page(self) -> Page:
+        config.PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        config.DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+        if self._page is not None and not self._page.is_closed():
+            return self._page
+        if self._pw is None:
+            self._pw = await async_playwright().start()
+        if self._ctx is None:
+            self._ctx = await self._pw.chromium.launch_persistent_context(
+                user_data_dir=str(config.PROFILE_DIR),
+                headless=config.HEADLESS,
+                viewport={"width": 1440, "height": 900},
+                locale="zh-CN",
+            )
+        self._page = (
+            self._ctx.pages[0] if self._ctx.pages
+            else await self._ctx.new_page()
+        )
+        self._page.set_default_timeout(15000)
+        return self._page
+
+    async def close(self) -> None:
+        async with self._lock:
+            if self._ctx is not None:
+                await self._ctx.close()
+                self._ctx = None
+                self._page = None
+            if self._pw is not None:
+                await self._pw.stop()
+                self._pw = None
+
+    async def _debug_shot(self, page: Page, step: str) -> str:
+        """把当前页面截图存到 /data/debug/，返回路径（失败也不抛异常）。"""
+        name = f"{step}-{time.strftime('%Y%m%d-%H%M%S')}.png"
+        path = config.DEBUG_DIR / name
+        try:
+            await page.screenshot(path=str(path), full_page=True)
+        except Exception:
+            pass
+        return str(path)
+
+    # ---------- 登录 ----------
+
+    async def _detect_login(self, page: Page) -> tuple[bool, str]:
+        """启发式判断登录态，返回 (是否已登录, 说明)。"""
+        url = page.url
+        if "login" in url or "account.xunlei.com" in url:
+            return False, f"页面已跳转到登录页（{url}）"
+        for sel in LOGGED_IN_SELECTORS:
+            try:
+                if await page.locator(sel).first.is_visible(timeout=1500):
+                    return True, "已检测到网盘主界面"
+            except Exception:
+                continue
+        for text in LOGIN_TEXTS:
+            try:
+                loc = page.get_by_text(text, exact=False).first
+                if await loc.is_visible(timeout=1000):
+                    return False, "检测到登录入口，尚未登录"
+            except Exception:
+                continue
+        return False, "无法确认登录状态（页面结构可能已变化）"
+
+    async def login_status(self) -> dict:
+        async with self._lock:
+            page = await self._ensure_page()
+            await page.goto(PAN_URL, wait_until="domcontentloaded")
+            await page.wait_for_timeout(2500)
+            logged_in, detail = await self._detect_login(page)
+            return {
+                "logged_in": logged_in,
+                "detail": detail,
+                "url": page.url,
+            }
+
+    async def _goto_login(self, page: Page) -> bool:
+        """打开网盘并进入登录界面；返回是否已经登录。"""
+        await page.goto(PAN_URL, wait_until="domcontentloaded")
+        await page.wait_for_timeout(2000)
+        logged_in, _ = await self._detect_login(page)
+        if logged_in:
+            return True
+        # 未登录时页面通常已自动跳到登录页；若还停在主页，点一下登录入口
+        for text in LOGIN_TEXTS:
+            try:
+                loc = page.get_by_text(text, exact=False).first
+                if await loc.is_visible(timeout=1000):
+                    await loc.click()
+                    await page.wait_for_timeout(2000)
+                    break
+            except Exception:
+                continue
+        return False
+
+    async def login_qr_png(self) -> bytes:
+        """返回登录二维码截图 PNG（截不到二维码元素时返回整页截图）。"""
+        async with self._lock:
+            page = await self._ensure_page()
+            await self._goto_login(page)
+            for sel in QR_SELECTORS:
+                try:
+                    el = page.locator(sel).first
+                    if await el.is_visible(timeout=1200):
+                        return await el.screenshot()
+                except Exception:
+                    continue
+            return await page.screenshot(full_page=False)
+
+    async def login_refresh(self) -> dict:
+        """重新打开登录页以刷新二维码。"""
+        async with self._lock:
+            page = await self._ensure_page()
+            logged_in = await self._goto_login(page)
+            return {"ok": True, "logged_in": logged_in}
+
+    # ---------- 云添加（离线下载） ----------
+
+    async def _click_first_text(self, page: Page, texts: list[str],
+                                step: str) -> str:
+        """依次尝试点击文案候选按钮，全部找不到时截图并报错。"""
+        for text in texts:
+            locators = (
+                page.get_by_role("button", name=text),
+                page.get_by_text(text, exact=False),
+            )
+            for locator in locators:
+                try:
+                    el = locator.first
+                    if await el.is_visible(timeout=1200):
+                        await el.click()
+                        return text
+                except Exception:
+                    continue
+        shot = await self._debug_shot(page, step)
+        raise XunleiError(
+            f"找不到按钮（已尝试：{' / '.join(texts)}），"
+            f"已保存页面截图：{shot}",
+            step=step,
+            screenshot=shot,
+        )
+
+    async def _enter_folder(self, page: Page, folder: str) -> None:
+        try:
+            el = page.get_by_text(folder, exact=True).first
+            if await el.is_visible(timeout=3000):
+                await el.dblclick()
+                await page.wait_for_timeout(2000)
+                return
+        except Exception:
+            pass
+        shot = await self._debug_shot(page, "enter-folder")
+        raise XunleiError(
+            f"目标文件夹不存在或无法打开：{folder}，已保存页面截图：{shot}",
+            step="enter-folder",
+            screenshot=shot,
+        )
+
+    async def _fill_magnet(self, page: Page, magnet: str) -> bool:
+        """在弹窗里找输入框填入磁力链接：先 textarea，再文本 input。"""
+        for sel in ("textarea", "input[type='text']", "input:not([type])"):
+            try:
+                els = page.locator(sel)
+                count = await els.count()
+                for i in range(count):
+                    el = els.nth(i)
+                    if await el.is_visible(timeout=800):
+                        await el.fill(magnet)
+                        return True
+            except Exception:
+                continue
+        return False
+
+    async def _read_result(self, page: Page) -> str:
+        """提交后读取页面反馈：成功提示文案，或失败原因。"""
+        for text in SUCCESS_TEXTS:
+            try:
+                loc = page.get_by_text(text, exact=False).first
+                if await loc.is_visible(timeout=1500):
+                    return text
+            except Exception:
+                continue
+        for text in FAIL_TEXTS:
+            try:
+                loc = page.get_by_text(text, exact=False).first
+                if await loc.is_visible(timeout=800):
+                    shot = await self._debug_shot(page, "add-result")
+                    raise XunleiError(
+                        f"提交后页面提示「{text}」，已保存页面截图：{shot}",
+                        step="add-result",
+                        screenshot=shot,
+                    )
+            except XunleiError:
+                raise
+            except Exception:
+                continue
+        return ""
+
+    async def add_offline_task(self, magnet: str, folder: str = "") -> dict:
+        """在迅雷网盘里提交一个磁力离线任务，可选先进入目标文件夹。"""
+        async with self._lock:
+            page = await self._ensure_page()
+            await page.goto(PAN_URL, wait_until="domcontentloaded")
+            await page.wait_for_timeout(2500)
+
+            logged_in, detail = await self._detect_login(page)
+            if not logged_in:
+                shot = await self._debug_shot(page, "not-logged-in")
+                raise XunleiError(
+                    f"未登录迅雷网盘（{detail}），请先扫码登录。"
+                    f"已保存页面截图：{shot}",
+                    step="login",
+                    screenshot=shot,
+                )
+
+            if folder:
+                await self._enter_folder(page, folder)
+
+            await self._click_first_text(
+                page, ADD_BUTTON_TEXTS, "open-add-dialog")
+            await page.wait_for_timeout(1500)
+
+            if not await self._fill_magnet(page, magnet):
+                shot = await self._debug_shot(page, "fill-magnet")
+                raise XunleiError(
+                    f"找不到磁力链接输入框，已保存页面截图：{shot}",
+                    step="fill-magnet",
+                    screenshot=shot,
+                )
+
+            await self._click_first_text(
+                page, CONFIRM_TEXTS, "confirm-add")
+            await page.wait_for_timeout(3000)
+
+            message = await self._read_result(page)
+            return {
+                "ok": True,
+                "message": message or "离线任务已提交",
+                "folder": folder or "根目录",
+            }
+
+
+# 全局单例
+client = XunleiClient()
