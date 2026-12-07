@@ -16,5 +16,6 @@ services:
       TARGET_FOLDER:
       HEADLESS: "${HEADLESS:-true}"
     volumes:
-      # 保存浏览器登录 profile（扫码登录一次长期有效）和调试截图
+      # 本地数据目录：profile 登录态（扫码登录一次长期有效）、debug 调试截图、
+      # db 数据库（db/transfers.db 转存记录）
       - ./data:/data
