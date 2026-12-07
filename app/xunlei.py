@@ -256,10 +256,12 @@ class XunleiClient:
     def _raise_if_error(self, data, step: str) -> None:
         """登录类请求的统一错误处理：短信验证转 XunleiVerifyError。"""
         if isinstance(data, dict) and data.get("error") == "review_panel":
-            credit_key = data.get("creditkey", "") or self._credit_key
-            if data.get("creditkey"):
-                self._credit_key = data["creditkey"]
-                self._save_store()
+            # 注意：这里只把响应里的 creditkey 放进验证数据展示，
+            # 不自动存下来当正式密钥用——正式 creditkey 是用户在
+            # i.xunlei.com 完成短信验证后从控制台拿到的那个，
+            # 提前存下响应里的值反而会让后续验证数据对不上
+            # （OpenList 也是这样处理的）。
+            credit_key = data.get("creditkey", "")
             device_sign = self._device_sign()
             review_url = data.get("reviewurl", "")
             if review_url:
@@ -272,8 +274,8 @@ class XunleiClient:
                 "devicesign": device_sign,
             }
             raise XunleiVerifyError(
-                "本次登录触发了迅雷短信验证：按页面上的步骤用验证数据"
-                "完成验证、拿到 creditkey 填回后，再点一次"
+                "本次登录触发了迅雷短信验证：复制页面上那一整行验证"
+                "命令完成验证、拿到 creditkey 填回后，再点一次"
                 "「登录 / 重新登录」即可。",
                 review_url=review_url,
                 credit_key=credit_key,
@@ -530,18 +532,46 @@ class XunleiClient:
             self._save_store()
             return {"ok": True, "username_switched": switched}
 
+    @staticmethod
+    def _review_call(review_data: dict) -> str:
+        """把验证数据拼成一整行 reviewCb(...) 命令，方便整行复制粘贴。"""
+        if not review_data:
+            return ""
+        return "reviewCb(" + json.dumps(review_data, ensure_ascii=False) + ")"
+
+    async def reset_verify_state(self) -> dict:
+        """重置验证状态，回到「干净」的验证前状态。
+
+        清掉 creditkey、验证码 token 和登录态；用户名如果是 +86
+        形式则切回 11 位裸号（设备 ID 随之重算）。反复验证失败、
+        或者之前自动存下的旧 creditkey 让验证数据对不上时用：
+        OpenList 的经验是信用密钥和验证码都为空时生成的验证
+        数据才是对的。
+        """
+        async with self._lock:
+            self._load_store()
+            self._credit_key = config.XUNLEI_CREDIT_KEY
+            self._captcha_token = ""
+            self._access_token = ""
+            self._refresh_token = ""
+            self._user_id = ""
+            switched_back = False
+            m = re.fullmatch(r"\+86(1\d{10})", self._username)
+            if m:
+                self._username = m.group(1)
+                self._device_id = _md5(self._username + self._password)
+                switched_back = True
+            self._save_store()
+            return {
+                "ok": True,
+                "username_masked": _mask_username(self._username),
+                "switched_back": switched_back,
+            }
+
     async def login(self) -> dict:
         """主动完整登录一次（界面上的「登录 / 重新登录」按钮）。"""
         async with self._lock:
             self._load_store()
-            # 已有 creditkey 说明短信验证流程已经启动过：按文档规则，
-            # 验证之后要用 +86 形式登录，裸号在这里自动切换，
-            # 这样用户打开验证页面完成验证后直接点登录即可，
-            # 不必再手动粘贴 creditkey 走一遍切换。
-            if self._credit_key and re.fullmatch(r"1\d{10}", self._username):
-                self._username = "+86" + self._username
-                self._device_id = _md5(self._username + self._password)
-                self._save_store()
             try:
                 await self._full_login()
             except XunleiVerifyError as exc:
@@ -551,6 +581,7 @@ class XunleiClient:
                     "need_verify": True,
                     "review_url": exc.review_url,
                     "review_data": exc.review_data,
+                    "review_call": self._review_call(exc.review_data),
                     "detail": str(exc),
                 }
             except XunleiError as exc:
@@ -587,6 +618,7 @@ class XunleiClient:
                     "need_verify": True,
                     "review_url": exc.review_url,
                     "review_data": exc.review_data,
+                    "review_call": self._review_call(exc.review_data),
                     "detail": str(exc),
                 }
             except XunleiError as exc:

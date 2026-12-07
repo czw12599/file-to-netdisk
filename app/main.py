@@ -7,6 +7,7 @@
   POST /api/login           用已保存的账号密码登录迅雷
   POST /api/login/credentials 在网页保存迅雷账号密码（本机存储）
   POST /api/login/creditkey 保存短信验证的 creditkey
+  POST /api/login/reset-verify 重置验证状态（清旧 creditkey、用户名切回裸号）
   POST /api/transfer        一键转存 {input, folder}
   GET  /api/history         最近转存记录（本地数据库）
 """
@@ -72,6 +73,15 @@ async def login_credentials(body: CredentialsIn) -> dict:
 
 class CreditKeyIn(BaseModel):
     credit_key: str
+
+
+@app.post("/api/login/reset-verify")
+async def login_reset_verify() -> dict:
+    """重置验证状态：清掉旧 creditkey/登录态，用户名切回裸号。"""
+    try:
+        return await client.reset_verify_state()
+    except Exception as exc:
+        return {"ok": False, "message": f"重置失败：{exc}"}
 
 
 @app.post("/api/login/creditkey")
@@ -174,8 +184,9 @@ HTML_PAGE = """<!DOCTYPE html>
     font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
     min-height: 120px; white-space: pre-wrap; word-break: break-all; }
   .hint { color: #888; font-size: 13px; margin-top: 8px; }
-  #reviewData { background: #f4f6f8; border: 1px solid #e3e7eb; border-radius: 8px;
-    padding: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  #reviewCall { width: 100%; box-sizing: border-box; background: #f4f6f8;
+    border: 1px solid #e3e7eb; border-radius: 8px; padding: 10px;
+    font-size: 12px; font-family: monospace; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -203,22 +214,27 @@ HTML_PAGE = """<!DOCTYPE html>
       <p class="hint">当前账号：<span id="credCurrent">未设置</span>。账号密码只存放在飞牛的 data/db 里（文件权限 600），网页保存的优先于 .env。</p>
     </div>
     <div id="verifyBox" style="display:none; margin-top:10px">
-      <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证。先试简单方式：点下面的验证页面链接，完成短信验证后回来直接点「登录 / 重新登录」（creditkey 程序已自动保存，用户名会自动切换为 +86 形式）：</p>
-      <p><a id="verifyLink" href="#" target="_blank" rel="noopener" style="font-size:15px">打开验证页面</a></p>
-      <p class="hint" style="color:#c0392b">如果简单方式不行，再按 OpenList 官方文档的控制台流程操作：</p>
+      <p class="hint" style="color:#c0392b">本次登录触发了迅雷短信验证。验证页面链接单独打开是空白的（迅雷那边的问题，很多人都这样），只能走下面这套控制台流程，其实就是一次复制粘贴：</p>
       <ol class="hint" style="line-height:1.9; padding-left:20px; margin:6px 0">
-        <li>复制下面这段验证数据；</li>
-        <li>打开 <a href="https://i.xunlei.com" target="_blank" rel="noopener">i.xunlei.com</a>，按 F12 打开控制台，输入 reviewCb()，把验证数据粘贴到括号里，光标移到括号后面按回车；</li>
-        <li>页面会跳到短信验证，完成验证后不要刷新，在控制台里找到输出的 creditkey；</li>
-        <li>把 creditkey 粘贴到下面保存，再点一次「登录 / 重新登录」。</li>
+        <li>把下面输入框里这一整行全部复制（点一下输入框，Ctrl+A 全选，Ctrl+C 复制）；</li>
+        <li>打开 <a href="https://i.xunlei.com" target="_blank" rel="noopener">i.xunlei.com</a>，按 Ctrl+Shift+J 打开控制台，点最下面带 &gt; 的输入行；</li>
+        <li>如果控制台提示先输入 allow pasting，就打这几个字回车，再继续下一步；</li>
+        <li>Ctrl+V 粘贴那一整行，按回车，页面会跳到短信验证，把验证完成；</li>
+        <li>验证完不要刷新页面，回控制台找到输出的 creditkey，复制回来；</li>
+        <li>把 creditkey 粘贴到下方保存，再点一次「登录 / 重新登录」。</li>
       </ol>
-      <pre id="reviewData"></pre>
+      <textarea id="reviewCall" rows="4" readonly></textarea>
       <div style="margin-top:10px">
         <input type="text" id="creditKey" placeholder="粘贴控制台给出的 creditkey">
       </div>
       <div style="margin-top:10px">
         <button class="ghost" id="btnCredit">保存信用密钥</button>
         <span class="hint" id="creditMsg"></span>
+      </div>
+      <p class="hint">注意：不要短时间内反复点登录、反复验证，迅雷会临时限制，失败了等几分钟再试。如果反复失败、验证对不上，点下面的「重置验证状态」清掉旧数据（用户名会切回不带 +86 的裸号），再重新点登录生成新的一行验证命令。</p>
+      <div style="margin-top:6px">
+        <button class="ghost" id="btnResetVerify">重置验证状态</button>
+        <span class="hint" id="resetMsg"></span>
       </div>
     </div>
   </div>
@@ -264,8 +280,8 @@ function showStatus(j) {
   $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
   if (j.username_masked) $("credCurrent").textContent = j.username_masked;
   if (j.need_verify) {
-    if (j.review_data) $("reviewData").textContent = JSON.stringify(j.review_data);
-    if (j.review_url) $("verifyLink").href = j.review_url;
+    $("reviewCall").value = j.review_call ||
+      (j.review_data ? "reviewCb(" + JSON.stringify(j.review_data) + ")" : "");
     $("verifyBox").style.display = "block";
   } else if (j.logged_in) {
     $("verifyBox").style.display = "none";
@@ -293,6 +309,26 @@ $("btnCredSave").onclick = async () => {
     $("credSaveMsg").textContent = "保存请求失败：" + e;
   } finally {
     $("btnCredSave").disabled = false;
+  }
+};
+
+$("reviewCall").onclick = () => $("reviewCall").select();
+
+$("btnResetVerify").onclick = async () => {
+  $("btnResetVerify").disabled = true;
+  try {
+    const r = await fetch("/api/login/reset-verify", { method: "POST" });
+    const j = await r.json();
+    $("resetMsg").textContent = j.ok
+      ? "已重置，重新点「登录 / 重新登录」生成新的一行验证命令" : "重置失败";
+    if (j.ok) {
+      if (j.username_masked) $("credCurrent").textContent = j.username_masked;
+      $("verifyBox").style.display = "none";
+    }
+  } catch (e) {
+    $("resetMsg").textContent = "重置请求失败：" + e;
+  } finally {
+    $("btnResetVerify").disabled = false;
   }
 };
 
