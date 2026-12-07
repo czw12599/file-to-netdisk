@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 文件一键转成网盘（file-to-netdisk）一键安装 / 更新脚本
+# 磁力搜索一键转存网盘（file-to-netdisk）一键安装 / 更新脚本
 # 用法：curl -fsSL https://raw.githubusercontent.com/czw12599/file-to-netdisk/main/install.sh | bash
 # 重复运行同一条命令 = 更新到最新版并重建容器（登录数据在 ./data 里，不会丢）
 set -e
