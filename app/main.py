@@ -172,7 +172,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <button class="ghost" id="btnStatus">刷新状态</button>
     </div>
     <div id="qrBox">
-      <p class="hint">用迅雷 App 扫一扫下面的二维码登录（截图约 25 秒自动刷新一次）</p>
+      <p class="hint">用迅雷 App 扫一扫下面的二维码登录（首次出图较慢，约 40 秒自动刷新一次）</p>
       <p class="hint" id="qrMsg" style="color:#c0392b"></p>
       <img id="qrImg" alt="登录二维码">
       <div style="margin-top:10px">
@@ -233,7 +233,10 @@ async function checkStatus() {
 }
 
 let qrObjectUrl = null;
+let qrLoading = false;
 async function loadQr() {
+  if (qrLoading) return;  // 上一张还没回来就不重复请求（服务端是串行处理的）
+  qrLoading = true;
   try {
     const r = await fetch("/api/login/qr?t=" + Date.now());
     if (!r.ok) {
@@ -249,6 +252,8 @@ async function loadQr() {
     $("qrMsg").textContent = "";
   } catch (e) {
     $("qrMsg").textContent = "二维码请求失败：" + e;
+  } finally {
+    qrLoading = false;
   }
 }
 
@@ -256,7 +261,7 @@ function startQr() {
   $("qrBox").style.display = "block";
   loadQr();
   stopQrTimers();
-  qrTimer = setInterval(loadQr, 25000);
+  qrTimer = setInterval(loadQr, 40000);
   statusTimer = setInterval(checkStatus, 5000);
 }
 function stopQrTimers() {
