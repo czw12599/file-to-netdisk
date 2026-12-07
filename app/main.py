@@ -7,6 +7,7 @@
   GET  /api/login/qr        登录二维码截图（PNG）
   POST /api/login/refresh   刷新登录二维码
   POST /api/transfer        一键转存 {input, folder}
+  GET  /api/history         最近转存记录（本地数据库）
 """
 
 from contextlib import asynccontextmanager
@@ -15,13 +16,14 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
-from . import config
+from . import config, db
 from .resolver import ResolverError, magnet_display_name, resolve_to_magnet
 from .xunlei import XunleiError, client
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    db.init_db()
     yield
     await client.close()
 
@@ -70,12 +72,18 @@ async def transfer(body: TransferIn) -> dict:
     try:
         magnet = await resolve_to_magnet(body.input)
     except ResolverError as exc:
+        db.record_transfer(body.input, "", "", folder, False, "resolve", str(exc))
         return {"ok": False, "stage": "resolve", "message": str(exc)}
+
+    name = magnet_display_name(magnet)
 
     # 第二步：在迅雷网盘里提交离线任务
     try:
         result = await client.add_offline_task(magnet, folder)
     except XunleiError as exc:
+        db.record_transfer(
+            body.input, magnet, name, folder, False, exc.step or "xunlei", str(exc)
+        )
         return {
             "ok": False,
             "stage": exc.step or "xunlei",
@@ -83,11 +91,25 @@ async def transfer(body: TransferIn) -> dict:
             "screenshot": exc.screenshot,
             "magnet": magnet,
         }
+    db.record_transfer(
+        body.input,
+        magnet,
+        name,
+        folder,
+        bool(result.get("ok")),
+        "",
+        str(result.get("message") or ""),
+    )
     return {
         **result,
         "magnet": magnet,
-        "name": magnet_display_name(magnet),
+        "name": name,
     }
+
+
+@app.get("/api/history")
+async def history(limit: int = 20) -> dict:
+    return {"items": db.list_transfers(limit)}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -167,6 +189,15 @@ HTML_PAGE = """<!DOCTYPE html>
     <h2>任务日志</h2>
     <div id="log">（暂无任务）</div>
   </div>
+
+  <div class="card">
+    <h2>转存记录</h2>
+    <div id="history" class="hint">加载中…</div>
+    <div style="margin-top:10px">
+      <button class="ghost" id="btnHistory">刷新记录</button>
+    </div>
+    <p class="hint">记录保存在本地数据库 data/db/transfers.db，容器重建也不会丢。</p>
+  </div>
 </div>
 
 <script>
@@ -245,10 +276,35 @@ $("btnGo").onclick = async () => {
     log("✘ 请求失败：" + e);
   } finally {
     $("btnGo").disabled = false;
+    loadHistory();
   }
 };
 
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+async function loadHistory() {
+  try {
+    const r = await fetch("/api/history");
+    const j = await r.json();
+    const box = $("history");
+    if (!j.items || !j.items.length) { box.textContent = "暂无记录"; return; }
+    box.innerHTML = j.items.map((it) =>
+      "<div>" + esc(it.created_at) + " " + (it.ok ? "✔" : "✘") + " " +
+      esc(it.name || it.input) + " → 「" + esc(it.folder || "根目录") + "」" +
+      (it.message ? "：" + esc(it.message) : "") + "</div>"
+    ).join("");
+  } catch (e) {
+    $("history").textContent = "记录加载失败：" + e;
+  }
+}
+$("btnHistory").onclick = loadHistory;
+
 checkStatus();
+loadHistory();
 </script>
 </body>
 </html>
