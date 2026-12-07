@@ -35,6 +35,18 @@ else
 fi
 cd "$DIR"
 
+# 校验代码新鲜度：镜像可能缓存了旧版，缺最新功能标记就直连 GitHub 强制对齐
+if ! grep -q "api/folders" app/main.py 2>/dev/null; then
+  echo "镜像拉到的不是最新版，改直连 GitHub 对齐 ..."
+  git fetch origin main
+  git reset --hard origin/main
+fi
+if ! grep -q "api/folders" app/main.py 2>/dev/null; then
+  echo "错误：代码仍不是最新版（缺文件夹点选功能），请把这段输出发我排查。"
+  exit 1
+fi
+echo "代码已是最新版（带文件夹点选）。"
+
 if [ ! -f .env ]; then
   cp .env.example .env
   echo "已生成 .env（默认端口 7280、默认数据源无极磁力，一般不用改）"
