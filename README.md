@@ -13,6 +13,8 @@
   （数据源可配置替换）
 - 转存自动化：自动走迅雷网盘网页的「云添加」流程提交离线任务，
   可指定目标文件夹；卡住时自动保存页面截图便于排查
+- 转存记录：每次转存（成功或失败）都记入本地数据库
+  `./data/db/transfers.db`（SQLite），网页上能看最近记录
 
 ## 部署
 
@@ -76,6 +78,7 @@ http://<服务器IP>:7280
 | `GET /api/login/qr` | 登录二维码截图（PNG，二维码元素截不到时返回整页截图） |
 | `POST /api/login/refresh` | 刷新登录二维码 |
 | `POST /api/transfer` | 一键转存，请求体 `{"input": "番号/关键词/磁力链接", "folder": "目标文件夹（可空）"}`；返回 `{ok, stage, message, magnet, name, folder, screenshot}`，`ok=false` 时看 `stage`（`resolve` = 解析阶段，`login` = 未登录，其余为自动化卡住的步骤名）和 `message` |
+| `GET /api/history` | 最近转存记录（本地数据库），`?limit=` 条数，默认 20 |
 
 ## 目录结构
 
@@ -89,11 +92,13 @@ http://<服务器IP>:7280
     ├── main.py       # FastAPI 入口 + 内嵌 Web 界面
     ├── config.py     # 环境变量配置
     ├── resolver.py   # 番号/关键词 → 磁力链接（数据源可替换）
+    ├── db.py         # 转存记录（本地 SQLite 数据库）
     └── xunlei.py     # 迅雷网盘网页自动化（登录/扫码/云添加）
 ```
 
 运行数据在宿主机 `./data/` 下：`profile/` 是浏览器登录 profile，
-`debug/` 是自动化卡住时保存的页面截图。
+`debug/` 是自动化卡住时保存的页面截图，`db/` 是数据库文件夹
+（`transfers.db`，存每次转存的记录）。
 
 ## 注意事项
 
