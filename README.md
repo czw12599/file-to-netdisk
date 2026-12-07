@@ -18,6 +18,14 @@
 
 前置：已安装 Docker（含 docker compose 插件）。
 
+一键安装（重复运行同一条命令即更新到最新版，登录数据不丢）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/czw12599/file-to-netdisk/main/install.sh | bash
+```
+
+或手动部署：
+
 ```bash
 git clone <本仓库地址> file-to-netdisk
 cd file-to-netdisk
