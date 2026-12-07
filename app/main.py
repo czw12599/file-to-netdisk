@@ -51,7 +51,9 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.7.0 转存后自动清理：进新建的种子文件夹删小于阈值 MB 的文件
 # → 1.8.0 移除手动勾选两步流程（网页版弹窗根本不给文件列表，勾选
 #         逻辑无用武之地且曾误伤主列表）：搜索挑一条 → 直接转存
-APP_VERSION = "1.8.0"
+# → 1.9.0 搜索结果加勾选：可多选结果后点「转存所选」逐条批量转存
+#         （顺带修复 1.8.0 误删的 showResults 函数）
+APP_VERSION = "1.9.0"
 
 
 @app.get("/api/health")
@@ -285,8 +287,14 @@ HTML_PAGE = """<!DOCTYPE html>
       <button id="btnGo" type="button">搜索</button>
     </div>
     <div id="searchBox" style="display:none;margin-top:12px">
-      <label>搜索结果（点一条即开始转存到当前目标文件夹）：</label>
+      <label>搜索结果（勾选要转存的，可多选）：</label>
       <div id="resultList" style="border:1px solid #e3e7eb;border-radius:8px;max-height:320px;overflow:auto"></div>
+      <div style="margin-top:10px">
+        <button class="ghost" id="btnSelAllRes" type="button">全选</button>
+        <button class="ghost" id="btnSelNoneRes" type="button">全不选</button>
+        <button id="btnBatch" type="button">转存所选</button>
+        <span class="hint" id="resInfo"></span>
+      </div>
     </div>
     <label>目标文件夹（点文件夹进入，转存就存到当前打开的这一层）</label>
     <div id="crumbs"></div>
@@ -457,8 +465,46 @@ async function loadFolders() {
 }
 $("btnFolders").onclick = loadFolders;
 
-async function startPrepare(input, title) {
-  $("btnGo").disabled = true;
+let lastResults = [];
+
+function renderResInfo() {
+  const n = document.querySelectorAll(".resck:checked").length;
+  $("resInfo").textContent = n ? ("已勾选 " + n + " 条") : "";
+}
+
+function showResults(results) {
+  lastResults = results;
+  const box = $("resultList");
+  box.innerHTML = "";
+  results.forEach((it, i) => {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;align-items:flex-start;padding:9px 12px;border-bottom:1px solid #f0f2f4;cursor:pointer;font-size:14px";
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.className = "resck"; cb.value = i;
+    cb.style.cssText = "margin-top:2px";
+    cb.onclick = (e) => { e.stopPropagation(); renderResInfo(); };
+    const span = document.createElement("span");
+    const meta = [it.size, it.date].filter(Boolean).join(" · ");
+    span.innerHTML = "<div>" + esc(it.title) + "</div>" +
+      (meta ? '<div class="hint">' + esc(meta) + "</div>" : "");
+    row.onclick = () => { cb.checked = !cb.checked; renderResInfo(); };
+    row.appendChild(cb); row.appendChild(span);
+    box.appendChild(row);
+  });
+  $("searchBox").style.display = "block";
+  renderResInfo();
+}
+
+$("btnSelAllRes").onclick = () => {
+  document.querySelectorAll(".resck").forEach((b) => { b.checked = true; });
+  renderResInfo();
+};
+$("btnSelNoneRes").onclick = () => {
+  document.querySelectorAll(".resck").forEach((b) => { b.checked = false; });
+  renderResInfo();
+};
+
+async function transferOne(input, title) {
   log("开始转存：" + (title || input) + "（目标文件夹：" + pathText(targetPath) + "）…");
   try {
     const r = await fetch("/api/transfer", {
@@ -472,17 +518,41 @@ async function startPrepare(input, title) {
     if (j.magnet) log("磁力链接：" + j.magnet);
     if (j.ok) {
       log("✔ 转存成功：" + (j.message || "") + "，保存到「" + (j.folder || "根目录") + "」");
-    } else {
-      log("✘ 转存失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
-      if (j.screenshot) log("调试截图：" + j.screenshot);
+      return true;
     }
+    log("✘ 转存失败（阶段：" + (j.stage || "?") + "）：" + (j.message || "未知错误"));
+    if (j.screenshot) log("调试截图：" + j.screenshot);
+    return false;
   } catch (e) {
     log("✘ 请求失败：" + e);
+    return false;
   } finally {
-    $("btnGo").disabled = false;
     loadHistory();
   }
 }
+
+async function startPrepare(input, title) {
+  $("btnGo").disabled = true;
+  try { await transferOne(input, title); }
+  finally { $("btnGo").disabled = false; }
+}
+
+$("btnBatch").onclick = async () => {
+  const picked = [...document.querySelectorAll(".resck:checked")]
+    .map((b) => lastResults[parseInt(b.value, 10)]).filter(Boolean);
+  if (!picked.length) { log("请先在搜索结果里勾选要转存的条目"); return; }
+  $("btnBatch").disabled = true;
+  $("btnGo").disabled = true;
+  log("开始批量转存，共 " + picked.length + " 条（一条一条来，急不得）…");
+  let okCount = 0;
+  for (let i = 0; i < picked.length; i++) {
+    log("—— 第 " + (i + 1) + " / " + picked.length + " 条 ——");
+    if (await transferOne(picked[i].detail_url, picked[i].title)) okCount++;
+  }
+  log("批量转存完成：成功 " + okCount + " / " + picked.length + " 条");
+  $("btnBatch").disabled = false;
+  $("btnGo").disabled = false;
+};
 
 $("btnGo").onclick = async () => {
   const input = $("inp").value.trim();
@@ -504,7 +574,7 @@ $("btnGo").onclick = async () => {
     if (!j.ok) {
       log("✘ 搜索失败：" + (j.message || "未知错误"));
     } else {
-      log("搜到 " + j.results.length + " 条结果，点下面任意一条开始转存（会存到当前选定的目标文件夹）");
+      log("搜到 " + j.results.length + " 条结果，勾选要转存的，再点「转存所选」（会存到当前选定的目标文件夹）");
       showResults(j.results);
     }
   } catch (e) {
