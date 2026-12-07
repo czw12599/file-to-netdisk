@@ -8,8 +8,10 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # 中文字体：保证扫码截图、页面截图里的中文正常显示
+# libatomic1：Playwright 驱动（node 二进制）启动必需，slim 镜像默认没有，
+# 不先装它 playwright install 自己都跑不起来
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-noto-cjk \
+    && apt-get install -y --no-install-recommends fonts-noto-cjk libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
