@@ -1,0 +1,20 @@
+services:
+  file-to-netdisk:
+    build: .
+    image: file-to-netdisk:latest
+    container_name: file-to-netdisk
+    restart: unless-stopped
+    ports:
+      - "${PORT:-7280}:${PORT:-7280}"
+    environment:
+      # 容器内监听端口，与上面的映射保持一致
+      PORT: "${PORT:-7280}"
+      # 磁力搜索数据源基址（{query} 为关键词占位符）：只写名字表示透传
+      # .env / 宿主机环境里的值；不设则容器内不注入，应用用内置默认值（无极磁力）
+      MAGNET_SEARCH_BASE:
+      # 默认目标文件夹（网盘内文件夹名），不设为根目录
+      TARGET_FOLDER:
+      HEADLESS: "${HEADLESS:-true}"
+    volumes:
+      # 保存浏览器登录 profile（扫码登录一次长期有效）和调试截图
+      - ./data:/data
