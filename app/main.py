@@ -55,7 +55,7 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 
 
 @app.get("/api/health")
@@ -293,7 +293,6 @@ HTML_PAGE = """<!DOCTYPE html>
   .frow{display:flex;align-items:center;gap:6px;padding:10px 13px;font-size:15px;cursor:pointer;border-bottom:1px solid #f1f5f9;transition:.12s}
   .frow:last-child{border-bottom:0}
   .frow:hover{background:#eff6ff}
-  .frow .go{margin-left:auto;color:var(--blue);font-size:13px;font-weight:600;white-space:nowrap}
   .target-line{display:inline-flex;align-items:center;gap:6px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:13px;font-weight:600;border-radius:999px;padding:5px 12px}
   /* ---------- Cleanup / hints / log / history ---------- */
   .cleanup{display:flex;flex-wrap:wrap;align-items:center;gap:5px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:11px 13px;margin-top:16px;font-size:13.5px;color:#78350f;line-height:1.7}
@@ -523,7 +522,7 @@ async function loadFolders() {
     j.folders.forEach((f) => {
       const row = document.createElement("div");
       row.className = "frow";
-      row.innerHTML = "📁 " + esc(f.name) + '<span class="go">进入 ›</span>';
+      row.innerHTML = "📁 " + esc(f.name);
       row.onclick = () => {
         curPath = curPath.concat([f.name]);
         targetPath = curPath.slice();
