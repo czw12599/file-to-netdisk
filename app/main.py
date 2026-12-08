@@ -55,7 +55,7 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 
 
 @app.get("/api/health")
@@ -408,7 +408,7 @@ let qrTimer = null, statusTimer = null;
 function log(msg) {
   const el = $("log");
   const line = "[" + new Date().toLocaleTimeString() + "] " + msg;
-  el.textContent = (el.textContent === "（暂无任务）") ? line : el.textContent + "\n" + line;
+  el.textContent = (el.textContent === "（暂无任务）") ? line : el.textContent + "\\n" + line;
   el.scrollTop = el.scrollHeight;
 }
 
