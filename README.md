@@ -1,4 +1,4 @@
-# 磁力搜索一键转存网盘（file-to-netdisk）
+# Magnet to Cloud
 
 在网页界面输入番号 / 关键词，或直接粘贴磁力链接，点「一键转存」，
 程序自动解析出磁力链接，再通过浏览器自动化把离线下载任务添加到你的
@@ -23,7 +23,7 @@
 一键安装（重复运行同一条命令即更新到最新版，登录数据不丢）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/czw12599/file-to-netdisk/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/czw12599/magnet-to-cloud/main/install.sh | bash
 ```
 
 或手动部署：
