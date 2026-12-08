@@ -55,7 +55,7 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 
 
 @app.get("/api/health")
@@ -276,8 +276,8 @@ HTML_PAGE = """<!DOCTYPE html>
   .search-row{display:flex;gap:10px;align-items:stretch}
   .search-row input{flex:1}
   #resultList{border:1px solid var(--line);border-radius:12px;max-height:340px;overflow:auto;background:#fff}
-  #resultList::-webkit-scrollbar,#folderList::-webkit-scrollbar,#log::-webkit-scrollbar{width:8px;height:8px}
-  #resultList::-webkit-scrollbar-thumb,#folderList::-webkit-scrollbar-thumb,#log::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:99px}
+  #resultList::-webkit-scrollbar,#folderList::-webkit-scrollbar,#log::-webkit-scrollbar,#history::-webkit-scrollbar{width:8px;height:8px}
+  #resultList::-webkit-scrollbar-thumb,#folderList::-webkit-scrollbar-thumb,#log::-webkit-scrollbar-thumb,#history::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:99px}
   .rrow{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:14px;transition:.12s}
   .rrow:last-child{border-bottom:0}
   .rrow:hover{background:#f2f7ff}
@@ -300,6 +300,7 @@ HTML_PAGE = """<!DOCTYPE html>
   .cleanup label{display:inline;margin:0;font-weight:500;color:#78350f;font-size:13.5px}
   .hint{color:#94a3b8;font-size:12.5px;margin-top:9px;line-height:1.6}
   #log{background:#0b1220;color:#cbd5e1;border-radius:12px;padding:13px 14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.8px;line-height:1.75;height:150px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;border:1px solid #1e293b}
+  #history{height:150px;overflow-y:auto;border:1px solid var(--line);border-radius:12px;padding:4px 12px;background:#fbfdff}
   .hrow{display:flex;gap:8px;align-items:flex-start;padding:9px 2px;border-bottom:1px solid #f1f5f9;font-size:13.5px;line-height:1.6}
   .hrow:last-child{border-bottom:0}
   .hrow .st{flex:0 0 auto}
