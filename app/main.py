@@ -1,4 +1,4 @@
-"""磁力搜索一键转存网盘：FastAPI 入口。
+"""Magnet to Cloud：FastAPI 入口。
 
 接口：
   GET  /                    中文 Web 界面
@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     await client.close()
 
 
-app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
+app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 
 # 界面版本号：每次发新版手动 +1，页面标题旁和 /api/health 都会显示，
 # 用来确认飞牛上跑的是不是最新版。
@@ -43,7 +43,7 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.3.1 修复接口请求头带 HTTP/2 伪造头导致 fetch 报 Invalid name
 # → 1.3.2 数据目录可迁到数据盘（/vol2/1000），不占系统盘
 # → 1.4.0 按实拍页面改「添加」按钮开离线任务弹窗（旧「云添加」已不存在）
-# → 1.4.1 标题改为「磁力搜索一键转存网盘」
+# → 1.4.1 标题改为「Magnet to Cloud」
 # → 1.5.0 手动选择文件：先解析种子文件列表，用户勾选后再提交
 # → 1.6.0 改为搜索优先：先列搜索结果人工挑一条，再解析其文件列表
 # → 1.6.1 「搜索」按钮移到输入框旁边同行显示
@@ -55,7 +55,7 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.0.4"
 
 
 @app.get("/api/health")
@@ -217,7 +217,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>磁力搜索一键转存网盘</title>
+<title>Magnet to Cloud</title>
 <style>
   :root{
     --blue:#2563eb; --blue2:#06b6d4; --ink:#0f172a; --muted:#64748b;
@@ -326,7 +326,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="hero-top">
       <div class="logo">🧲</div>
       <div>
-        <h1>磁力搜索一键转存网盘<span class="ver">v__APP_VERSION__</span></h1>
+        <h1>Magnet to Cloud<span class="ver">v__APP_VERSION__</span></h1>
         <div class="sub">输入番号 / 关键词，或直接粘贴磁力链接，一键转存到你的迅雷网盘。</div>
       </div>
     </div>
@@ -398,7 +398,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <p class="hint">记录保存在本地数据库 data/db/transfers.db，容器重建也不会丢。</p>
   </div>
 
-  <div class="footer">磁力搜索一键转存网盘 · 搜索结果来自无极磁力 · 转存走迅雷网盘离线下载</div>
+  <div class="footer">Magnet to Cloud · 搜索结果来自无极磁力 · 转存走迅雷网盘离线下载</div>
 </div>
 
 <script>
