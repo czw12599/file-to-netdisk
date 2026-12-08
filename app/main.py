@@ -54,7 +54,8 @@ app = FastAPI(title="磁力搜索一键转存网盘", lifespan=lifespan)
 # → 1.9.0 搜索结果加勾选：可多选结果后点「转存所选」逐条批量转存
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
-APP_VERSION = "1.9.1"
+# → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
+APP_VERSION = "2.0.0"
 
 
 @app.get("/api/health")
@@ -218,117 +219,186 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>磁力搜索一键转存网盘</title>
 <style>
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-         background: #f4f6f8; color: #222; }
-  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
-  h1 { font-size: 24px; margin: 8px 0 4px; }
-  .ver { font-size: 13px; color: #fff; background: #2f7cf6; border-radius: 6px;
-    padding: 2px 8px; vertical-align: middle; margin-left: 6px; }
-  .sub { color: #666; font-size: 14px; margin-bottom: 20px; }
-  .card { background: #fff; border: 1px solid #e3e7eb; border-radius: 10px;
-          padding: 18px; margin-bottom: 16px; }
-  .card h2 { font-size: 16px; margin: 0 0 12px; }
-  label { display: block; font-size: 14px; color: #444; margin: 10px 0 6px; }
-  input[type="text"] { width: 100%; padding: 10px 12px; font-size: 15px;
-    border: 1px solid #c9d1d9; border-radius: 8px; outline: none; }
-  input[type="text"]:focus { border-color: #2f7cf6; }
-  button { background: #2f7cf6; color: #fff; border: 0; border-radius: 8px;
-    padding: 10px 22px; font-size: 15px; cursor: pointer; }
-  button:disabled { background: #9db9dd; cursor: wait; }
-  button.ghost { background: #eef2f7; color: #2f4b7a; }
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
-    background: #c0392b; vertical-align: middle; margin-right: 6px; }
-  .dot.on { background: #27ae60; }
-  #qrBox { display: none; margin-top: 12px; text-align: center; }
-  #qrBox img { max-width: 320px; width: 100%; border: 1px solid #e3e7eb;
-    border-radius: 8px; background: #fff; }
-  #log { background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 12px;
-    font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.7;
-    height: 150px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
-  .hint { color: #888; font-size: 13px; margin-top: 8px; }
-  #crumbs { font-size: 14px; margin: 6px 0; }
-  #crumbs a { color: #2f7cf6; cursor: pointer; }
-  #folderList { border: 1px solid #e3e7eb; border-radius: 8px;
-    max-height: 220px; overflow: auto; }
-  .frow { padding: 9px 12px; font-size: 15px; cursor: pointer;
-    border-bottom: 1px solid #f0f2f4; }
-  .frow:last-child { border-bottom: 0; }
-  .frow:hover { background: #f2f7ff; }
-  .frow .go { float: right; color: #2f7cf6; font-size: 13px; }
+  :root{
+    --blue:#2563eb; --blue2:#06b6d4; --ink:#0f172a; --muted:#64748b;
+    --line:#e2e8f0; --bg:#eef2f7; --ok:#16a34a; --bad:#dc2626;
+    --radius:18px; --shadow:0 10px 30px rgba(15,23,42,.08),0 2px 6px rgba(15,23,42,.05);
+  }
+  *{box-sizing:border-box}
+  html{scrollbar-color:#cbd5e1 transparent}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);
+    background:
+      radial-gradient(900px 420px at 85% -80px,rgba(6,182,212,.20),transparent 60%),
+      radial-gradient(800px 400px at -10% 0,rgba(37,99,235,.16),transparent 55%),
+      var(--bg);
+    min-height:100vh}
+  .wrap{max-width:860px;margin:0 auto;padding:28px 16px 56px}
+  /* ---------- Hero ---------- */
+  .hero{position:relative;overflow:hidden;border-radius:24px;padding:28px 26px 24px;color:#fff;
+    background:linear-gradient(120deg,#1d4ed8 0%,#2563eb 45%,#0891b2 100%);box-shadow:0 18px 40px rgba(37,99,235,.28);margin-bottom:18px}
+  .hero::after{content:"";position:absolute;right:-70px;top:-70px;width:230px;height:230px;border-radius:50%;background:rgba(255,255,255,.12)}
+  .hero::before{content:"";position:absolute;right:70px;bottom:-110px;width:190px;height:190px;border-radius:50%;background:rgba(255,255,255,.08)}
+  .hero-top{display:flex;align-items:center;gap:16px;position:relative;z-index:1}
+  .logo{width:58px;height:58px;flex:0 0 58px;border-radius:16px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.35);
+    display:flex;align-items:center;justify-content:center;font-size:30px;backdrop-filter:blur(4px)}
+  h1{font-size:25px;line-height:1.25;margin:0;font-weight:800;letter-spacing:.5px}
+  .ver{font-size:12px;font-weight:700;color:#0f172a;background:#fde68a;border-radius:999px;padding:3px 10px;vertical-align:middle;margin-left:8px;white-space:nowrap}
+  .sub{color:rgba(255,255,255,.88);font-size:14px;margin-top:5px;line-height:1.6}
+  .hero-tags{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;position:relative;z-index:1}
+  .hero-tags span{font-size:12.5px;padding:5px 11px;border-radius:999px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28)}
+  /* ---------- Cards ---------- */
+  .card{background:#fff;border:1px solid rgba(226,232,240,.9);border-radius:var(--radius);padding:20px 20px 18px;margin-bottom:16px;box-shadow:var(--shadow)}
+  .card-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .card-head .ic{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:17px;background:#eff6ff}
+  .card-head h2{font-size:16.5px;margin:0;font-weight:700}
+  .card-head .desc{margin-left:auto;font-size:12.5px;color:var(--muted)}
+  label{display:block;font-size:13.5px;font-weight:600;color:#334155;margin:14px 0 7px}
+  label:first-of-type{margin-top:0}
+  /* ---------- Controls ---------- */
+  input[type="text"]{width:100%;padding:12px 14px;font-size:15px;border:1.5px solid #cbd5e1;border-radius:12px;outline:none;background:#f8fafc;transition:.15s}
+  input[type="text"]:focus{border-color:var(--blue);background:#fff;box-shadow:0 0 0 4px rgba(37,99,235,.14)}
+  input[type="number"]{padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:8px;outline:none;background:#fff;font-size:14px}
+  input[type="checkbox"]{width:17px;height:17px;accent-color:var(--blue);vertical-align:-3px;cursor:pointer}
+  button{background:linear-gradient(120deg,var(--blue),#0284c7);color:#fff;border:0;border-radius:11px;padding:11px 22px;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 6px 16px rgba(37,99,235,.25);transition:.15s;white-space:nowrap}
+  button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 9px 20px rgba(37,99,235,.32)}
+  button:active:not(:disabled){transform:translateY(0)}
+  button:disabled{background:#94a3b8;box-shadow:none;cursor:wait}
+  button.ghost{background:#eef2f7;color:#1e3a5f;box-shadow:none;border:1px solid #dbe4ee;font-weight:500;padding:9px 16px;font-size:14px}
+  button.ghost:hover:not(:disabled){background:#e2e8f0;box-shadow:none}
+  .btn-row{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-top:12px}
+  /* ---------- Login ---------- */
+  .status-line{display:flex;align-items:center;gap:9px;background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-size:14.5px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--bad);flex:0 0 10px;box-shadow:0 0 0 4px rgba(220,38,38,.12)}
+  .dot.on{background:var(--ok);box-shadow:0 0 0 4px rgba(22,163,74,.14)}
+  #qrBox{display:none;margin-top:14px;text-align:center;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:14px;padding:16px 12px}
+  #qrBox img{max-width:300px;width:100%;border:1px solid var(--line);border-radius:12px;background:#fff}
+  /* ---------- Search / results ---------- */
+  .search-row{display:flex;gap:10px;align-items:stretch}
+  .search-row input{flex:1}
+  #resultList{border:1px solid var(--line);border-radius:12px;max-height:340px;overflow:auto;background:#fff}
+  #resultList::-webkit-scrollbar,#folderList::-webkit-scrollbar,#log::-webkit-scrollbar{width:8px;height:8px}
+  #resultList::-webkit-scrollbar-thumb,#folderList::-webkit-scrollbar-thumb,#log::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:99px}
+  .rrow{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:14px;transition:.12s}
+  .rrow:last-child{border-bottom:0}
+  .rrow:hover{background:#f2f7ff}
+  .rrow:has(.resck:checked){background:#eff6ff}
+  .rrow .rtitle{line-height:1.5;word-break:break-all}
+  .rrow .rmeta{color:var(--muted);font-size:12.5px;margin-top:3px}
+  .rrow input{margin-top:3px}
+  /* ---------- Folders ---------- */
+  #crumbs{font-size:14px;margin:4px 0 9px;color:var(--muted);line-height:1.7}
+  #crumbs a{color:var(--blue);cursor:pointer;font-weight:600;text-decoration:none}
+  #crumbs a:hover{text-decoration:underline}
+  #folderList{border:1px solid var(--line);border-radius:12px;max-height:228px;overflow:auto;background:#fbfdff}
+  .frow{display:flex;align-items:center;gap:6px;padding:10px 13px;font-size:15px;cursor:pointer;border-bottom:1px solid #f1f5f9;transition:.12s}
+  .frow:last-child{border-bottom:0}
+  .frow:hover{background:#eff6ff}
+  .frow .go{margin-left:auto;color:var(--blue);font-size:13px;font-weight:600;white-space:nowrap}
+  .target-line{display:inline-flex;align-items:center;gap:6px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-size:13px;font-weight:600;border-radius:999px;padding:5px 12px}
+  /* ---------- Cleanup / hints / log / history ---------- */
+  .cleanup{display:flex;flex-wrap:wrap;align-items:center;gap:5px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:11px 13px;margin-top:16px;font-size:13.5px;color:#78350f;line-height:1.7}
+  .cleanup label{display:inline;margin:0;font-weight:500;color:#78350f;font-size:13.5px}
+  .hint{color:#94a3b8;font-size:12.5px;margin-top:9px;line-height:1.6}
+  #log{background:#0b1220;color:#cbd5e1;border-radius:12px;padding:13px 14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.8px;line-height:1.75;height:150px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;border:1px solid #1e293b}
+  .hrow{display:flex;gap:8px;align-items:flex-start;padding:9px 2px;border-bottom:1px solid #f1f5f9;font-size:13.5px;line-height:1.6}
+  .hrow:last-child{border-bottom:0}
+  .hrow .st{flex:0 0 auto}
+  .hrow .tm{color:#94a3b8;font-size:12.5px;white-space:nowrap}
+  .footer{text-align:center;color:#94a3b8;font-size:12.5px;margin-top:6px;line-height:1.7}
+  @media (max-width:560px){
+    .wrap{padding:16px 10px 40px}
+    .hero{padding:22px 18px 18px;border-radius:20px}
+    h1{font-size:21px}
+    .logo{width:48px;height:48px;flex-basis:48px;font-size:25px}
+    .card{padding:16px 14px}
+    .card-head .desc{display:none}
+    .search-row button{padding:11px 16px}
+    .hero-top{align-items:flex-start}
+    .ver{display:inline-block;margin:6px 0 0}
+    .cleanup input[type="number"]{width:64px}
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>磁力搜索一键转存网盘<span class="ver">v__APP_VERSION__</span></h1>
-  <div class="sub">输入番号 / 关键词或直接粘贴磁力链接，一键转存到迅雷网盘。</div>
+
+  <div class="hero">
+    <div class="hero-top">
+      <div class="logo">🧲</div>
+      <div>
+        <h1>磁力搜索一键转存网盘<span class="ver">v__APP_VERSION__</span></h1>
+        <div class="sub">输入番号 / 关键词，或直接粘贴磁力链接，一键转存到你的迅雷网盘。</div>
+      </div>
+    </div>
+    <div class="hero-tags"><span>🔍 磁力搜索</span><span>☁️ 迅雷网盘</span><span>🗂️ 多选批量转存</span><span>🧹 小文件自动清理</span></div>
+  </div>
 
   <div class="card">
-    <h2>迅雷账号</h2>
-    <div><span class="dot" id="loginDot"></span><span id="loginText">正在检查登录状态…</span></div>
-    <div style="margin-top:12px">
-      <button class="ghost" id="btnLogin">登录迅雷（扫码）</button>
+    <div class="card-head"><div class="ic">👤</div><h2>迅雷账号</h2><span class="desc">扫码登录一次，长期有效</span></div>
+    <div class="status-line"><span class="dot" id="loginDot"></span><span id="loginText">正在检查登录状态…</span></div>
+    <div class="btn-row">
+      <button class="ghost" id="btnLogin">📱 登录迅雷（扫码）</button>
       <button class="ghost" id="btnStatus">刷新状态</button>
     </div>
     <div id="qrBox">
-      <p class="hint">用迅雷 App 扫一扫下面的二维码登录（首次出图较慢，约 40 秒自动刷新一次）</p>
-      <p class="hint" id="qrMsg" style="color:#c0392b"></p>
+      <p class="hint" style="margin-top:0">用迅雷 App 扫一扫下面的二维码登录（首次出图较慢，约 40 秒自动刷新一次）</p>
+      <p class="hint" id="qrMsg" style="color:#dc2626"></p>
       <img id="qrImg" alt="登录二维码">
-      <div style="margin-top:10px">
+      <div class="btn-row" style="justify-content:center">
         <button class="ghost" id="btnQrRefresh">刷新二维码</button>
       </div>
     </div>
   </div>
 
   <div class="card">
-    <h2>一键转存</h2>
+    <div class="card-head"><div class="ic">🚀</div><h2>一键转存</h2><span class="desc">搜索 → 勾选 → 转存</span></div>
     <label for="inp">搜索番号 / 关键词（也可直接粘贴磁力链接）</label>
-    <div style="display:flex;gap:10px;align-items:stretch">
-      <input type="text" id="inp" style="flex:1" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
-      <button id="btnGo" type="button">搜索</button>
+    <div class="search-row">
+      <input type="text" id="inp" placeholder="例如：ABC-123，或 magnet:?xt=urn:btih:…">
+      <button id="btnGo" type="button">🔍 搜索</button>
     </div>
-    <div id="searchBox" style="display:none;margin-top:12px">
-      <label>搜索结果（勾选要转存的，可多选）：</label>
-      <div id="resultList" style="border:1px solid #e3e7eb;border-radius:8px;max-height:320px;overflow:auto"></div>
-      <div style="margin-top:10px">
+
+    <div id="searchBox" style="display:none;margin-top:16px">
+      <label>搜索结果（勾选要转存的，可多选）</label>
+      <div id="resultList"></div>
+      <div class="btn-row">
         <button class="ghost" id="btnSelAllRes" type="button">全选</button>
         <button class="ghost" id="btnSelNoneRes" type="button">全不选</button>
-        <button id="btnBatch" type="button">转存所选</button>
-        <span class="hint" id="resInfo"></span>
+        <button id="btnBatch" type="button">☁️ 转存所选</button>
+        <span class="hint" id="resInfo" style="margin-top:0"></span>
       </div>
     </div>
+
     <label>目标文件夹（点文件夹进入，转存就存到当前打开的这一层）</label>
     <div id="crumbs"></div>
-    <div id="folderList"><div class="hint" style="padding:10px 12px">登录后点「加载文件夹」读取网盘目录</div></div>
-    <div style="margin-top:10px">
-      <button class="ghost" id="btnFolders" type="button">加载文件夹</button>
-      <span class="hint" id="folderTarget"></span>
+    <div id="folderList"><div class="hint" style="padding:10px 12px;margin-top:0">登录后点「加载文件夹」读取网盘目录</div></div>
+    <div class="btn-row">
+      <button class="ghost" id="btnFolders" type="button">📂 加载文件夹</button>
+      <span class="target-line" id="folderTarget"></span>
     </div>
-    <div style="margin-top:12px;font-size:14px">
-      <label style="display:inline;margin:0">
-        <input type="checkbox" id="ckCleanup" checked>
-        转存后自动清理小文件：删掉种子文件夹里小于
-      </label>
-      <input type="number" id="inpCleanupMb" value="50" min="1" max="10240"
-        style="width:70px;padding:4px 6px;border:1px solid #c9d1d9;border-radius:6px">
-      MB 的文件（只清这次新建的种子文件夹，不动其他文件）
-    </div>
+
+    <div class="cleanup">
+      <label><input type="checkbox" id="ckCleanup" checked> 转存后自动清理小文件：删掉种子文件夹里小于</label>
+      <input type="number" id="inpCleanupMb" value="50" min="1" max="10240" style="width:72px">
+      <span>MB 的文件（只清这次新建的种子文件夹，不动其他文件）</span>
     </div>
   </div>
 
   <div class="card">
-    <h2>任务日志</h2>
+    <div class="card-head"><div class="ic">📋</div><h2>任务日志</h2><span class="desc">实时滚动，最新在最下面</span></div>
     <div id="log">（暂无任务）</div>
   </div>
 
   <div class="card">
-    <h2>转存记录</h2>
-    <div id="history" class="hint">加载中…</div>
-    <div style="margin-top:10px">
+    <div class="card-head"><div class="ic">🕘</div><h2>转存记录</h2><span class="desc">最近 20 条</span></div>
+    <div id="history" class="hint" style="margin-top:0">加载中…</div>
+    <div class="btn-row">
       <button class="ghost" id="btnHistory">刷新记录</button>
     </div>
     <p class="hint">记录保存在本地数据库 data/db/transfers.db，容器重建也不会丢。</p>
   </div>
+
+  <div class="footer">磁力搜索一键转存网盘 · 搜索结果来自无极磁力 · 转存走迅雷网盘离线下载</div>
 </div>
 
 <script>
@@ -338,7 +408,7 @@ let qrTimer = null, statusTimer = null;
 function log(msg) {
   const el = $("log");
   const line = "[" + new Date().toLocaleTimeString() + "] " + msg;
-  el.textContent = (el.textContent === "（暂无任务）") ? line : el.textContent + "\\n" + line;
+  el.textContent = (el.textContent === "（暂无任务）") ? line : el.textContent + "\n" + line;
   el.scrollTop = el.scrollHeight;
 }
 
@@ -347,7 +417,7 @@ async function checkStatus() {
     const r = await fetch("/api/login/status");
     const j = await r.json();
     $("loginDot").className = "dot" + (j.logged_in ? " on" : "");
-    $("loginText").textContent = j.logged_in ? "已登录迅雷网盘" : ("未登录：" + (j.detail || ""));
+    $("loginText").textContent = j.logged_in ? "已登录迅雷网盘 ✅" : ("未登录：" + (j.detail || ""));
     if (j.logged_in) {
       stopQr();
       if (!foldersLoaded) loadFolders();
@@ -362,7 +432,7 @@ async function checkStatus() {
 let qrObjectUrl = null;
 let qrLoading = false;
 async function loadQr() {
-  if (qrLoading) return;  // 上一张还没回来就不重复请求（服务端是串行处理的）
+  if (qrLoading) return;
   qrLoading = true;
   try {
     const r = await fetch("/api/login/qr?t=" + Date.now());
@@ -416,7 +486,7 @@ function pathText(p) { return p.length ? p.join(" / ") : "根目录"; }
 
 function renderCrumbs() {
   const box = $("crumbs");
-  let html = '<a data-i="-1">根目录</a>';
+  let html = '<a data-i="-1">🏠 根目录</a>';
   curPath.forEach((seg, i) => {
     html += ' / <a data-i="' + i + '">' + esc(seg) + '</a>';
   });
@@ -429,23 +499,23 @@ function renderCrumbs() {
       loadFolders();
     };
   });
-  $("folderTarget").textContent = "将保存到：" + pathText(targetPath);
+  $("folderTarget").textContent = "📌 将保存到：" + pathText(targetPath);
 }
 
 async function loadFolders() {
   renderCrumbs();
   const box = $("folderList");
-  box.innerHTML = '<div class="hint" style="padding:10px 12px">正在读取文件夹…</div>';
+  box.innerHTML = '<div class="hint" style="padding:10px 12px;margin-top:0">正在读取文件夹…</div>';
   try {
     const r = await fetch("/api/folders?path=" + encodeURIComponent("/" + curPath.join("/")));
     const j = await r.json();
     if (!j.ok) {
-      box.innerHTML = '<div class="hint" style="padding:10px 12px;color:#c0392b">' + esc(j.message || "读取失败") + '</div>';
+      box.innerHTML = '<div class="hint" style="padding:10px 12px;margin-top:0;color:#dc2626">' + esc(j.message || "读取失败") + '</div>';
       return;
     }
     foldersLoaded = true;
     if (!j.folders || !j.folders.length) {
-      box.innerHTML = '<div class="hint" style="padding:10px 12px">（这里没有子文件夹，转存将保存到当前文件夹）</div>';
+      box.innerHTML = '<div class="hint" style="padding:10px 12px;margin-top:0">（这里没有子文件夹，转存将保存到当前文件夹）</div>';
       return;
     }
     box.innerHTML = "";
@@ -461,7 +531,7 @@ async function loadFolders() {
       box.appendChild(row);
     });
   } catch (e) {
-    box.innerHTML = '<div class="hint" style="padding:10px 12px;color:#c0392b">读取文件夹失败：' + esc(String(e)) + '</div>';
+    box.innerHTML = '<div class="hint" style="padding:10px 12px;margin-top:0;color:#dc2626">读取文件夹失败：' + esc(String(e)) + '</div>';
   }
 }
 $("btnFolders").onclick = loadFolders;
@@ -479,15 +549,14 @@ function showResults(results) {
   box.innerHTML = "";
   results.forEach((it, i) => {
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:8px;align-items:flex-start;padding:9px 12px;border-bottom:1px solid #f0f2f4;cursor:pointer;font-size:14px";
+    row.className = "rrow";
     const cb = document.createElement("input");
     cb.type = "checkbox"; cb.className = "resck"; cb.value = i;
-    cb.style.cssText = "margin-top:2px";
     cb.onclick = (e) => { e.stopPropagation(); renderResInfo(); };
     const span = document.createElement("span");
     const meta = [it.size, it.date].filter(Boolean).join(" · ");
-    span.innerHTML = "<div>" + esc(it.title) + "</div>" +
-      (meta ? '<div class="hint">' + esc(meta) + "</div>" : "");
+    span.innerHTML = '<div class="rtitle">' + esc(it.title) + "</div>" +
+      (meta ? '<div class="rmeta">💾 ' + esc(meta) + "</div>" : "");
     row.onclick = () => { cb.checked = !cb.checked; renderResInfo(); };
     row.appendChild(cb); row.appendChild(span);
     box.appendChild(row);
@@ -597,10 +666,12 @@ async function loadHistory() {
     const j = await r.json();
     const box = $("history");
     if (!j.items || !j.items.length) { box.textContent = "暂无记录"; return; }
+    box.className = "";
     box.innerHTML = j.items.map((it) =>
-      "<div>" + esc(it.created_at) + " " + (it.ok ? "✔" : "✘") + " " +
-      esc(it.name || it.input) + " → 「" + esc(it.folder || "根目录") + "」" +
-      (it.message ? "：" + esc(it.message) : "") + "</div>"
+      '<div class="hrow"><span class="st">' + (it.ok ? "✅" : "❌") + '</span>' +
+      '<span class="tm">' + esc(it.created_at) + '</span>' +
+      "<span>" + esc(it.name || it.input) + " → 「" + esc(it.folder || "根目录") + "」" +
+      (it.message ? "：" + esc(it.message) : "") + "</span></div>"
     ).join("");
   } catch (e) {
     $("history").textContent = "记录加载失败：" + e;
