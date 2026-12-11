@@ -1,7 +1,7 @@
 services:
   file-to-netdisk:
     build: .
-    image: ghcr.io/czw12599/file-to-netdisk:latest
+    image: ghcr.nju.edu.cn/czw12599/file-to-netdisk:latest
     container_name: file-to-netdisk
     restart: unless-stopped
     ports:
