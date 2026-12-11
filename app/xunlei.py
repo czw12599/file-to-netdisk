@@ -10,6 +10,7 @@
 
 import asyncio
 import json
+import re
 import time
 import urllib.parse
 
@@ -877,20 +878,39 @@ class XunleiClient:
                         "note": "没找到新建的种子文件夹，跳过清理与改名"}
             renamed = ""
             if rename_main:
+                # 改名对象：不小于清理阈值的文件（小文件随后会被删，
+                # 不用改）；阈值为 0（没开清理）时改全部文件。
                 files = [f for f in inner
-                         if f.get("kind") != "drive#folder"]
-                if files:
-                    main_file = max(
-                        files, key=lambda f: int(f.get("size") or 0))
-                    old_name = str(main_file.get("name") or "")
-                    ext = ("." + old_name.rsplit(".", 1)[-1]
-                           if "." in old_name else "")
-                    new_name = str(entry.get("name")) + ext
+                         if f.get("kind") != "drive#folder"
+                         and int(f.get("size") or 0) >= threshold_bytes]
+                folder_name = str(entry.get("name"))
+                done: list[str] = []
+                used: set[str] = set()
+                for idx, f in enumerate(
+                        sorted(files, key=lambda x: str(x.get("name"))), 1):
+                    old_name = str(f.get("name") or "")
+                    stem, dot, ext = old_name.rpartition(".")
+                    if not dot:
+                        stem, ext = old_name, ""
+                    else:
+                        ext = "." + ext
+                    if len(files) == 1:
+                        new_name = folder_name + ext
+                    else:
+                        # 多分集：保留尾部分集号，统一用 - 连接，
+                        # 如 4k688.com@FC2-PPV-5020958_1 → 文件夹名-1
+                        m = re.search(r"[_\- ]?(\d{1,3})$", stem)
+                        num = m.group(1) if m else str(idx)
+                        new_name = f"{folder_name}-{num}{ext}"
+                    if new_name in used:
+                        continue
+                    used.add(new_name)
                     if old_name != new_name:
                         await self._api_rename(
                             page, url_tpl, headers,
-                            str(main_file.get("id") or ""), new_name)
-                        renamed = f"{old_name} → {new_name}"
+                            str(f.get("id") or ""), new_name)
+                        done.append(f"{old_name} → {new_name}")
+                renamed = "、".join(done)
             if not small:
                 note = "种子里没有小于阈值的文件，无需清理"
                 if renamed:
