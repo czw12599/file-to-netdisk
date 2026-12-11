@@ -74,8 +74,13 @@ if [ "$DATA_DIR" != "$DIR/data" ] && [ -d "$DIR/data" ] \
 fi
 echo "数据目录已就绪：$DATA_DIR（数据库文件 $DATA_DIR/db/transfers.db）"
 
-echo "==> 构建并启动容器（首次构建要下载 Chromium，需要几分钟）..."
-docker compose up -d --build
+echo "==> 拉取最新镜像并启动容器 ..."
+if docker compose pull; then
+  docker compose up -d
+else
+  echo "镜像拉取失败，改本地构建（首次构建要下载 Chromium，需要几分钟）..."
+  docker compose up -d --build
+fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
