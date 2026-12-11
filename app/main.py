@@ -57,7 +57,7 @@ app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.8"
+APP_VERSION = "2.0.9"
 
 
 @app.get("/api/health")
@@ -418,7 +418,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="btn-row">
         <button class="ghost" id="btnSelAllRes" type="button">全选</button>
         <button class="ghost" id="btnSelNoneRes" type="button">全不选</button>
-        <button id="btnBatch" type="button">☁️ 转存所选</button>
+        <button id="btnBatch" type="button">☁️ 转存所选</button><span class="hint" id="batchInfo" style="margin-top:0"></span>
         <span class="hint" id="resInfo" style="margin-top:0"></span>
       </div>
     </div>
@@ -691,8 +691,9 @@ async function transferOne(input, title) {
 
 async function startPrepare(input, title) {
   $("btnGo").disabled = true;
-  try { await transferOne(input, title); }
-  finally { $("btnGo").disabled = false; }
+  try {
+    if (await transferOne(input, title)) $("inp").value = "";
+  } finally { $("btnGo").disabled = false; }
 }
 
 $("btnBatch").onclick = async () => {
@@ -706,8 +707,18 @@ $("btnBatch").onclick = async () => {
   for (let i = 0; i < picked.length; i++) {
     log("—— 第 " + (i + 1) + " / " + picked.length + " 条 ——");
     if (await transferOne(picked[i].detail_url, picked[i].title)) okCount++;
+    $("batchInfo").textContent = "已转存 " + okCount + " / " + picked.length + " 条";
   }
   log("批量转存完成：成功 " + okCount + " / " + picked.length + " 条");
+  $("batchInfo").textContent = "已转存 " + okCount + " / " + picked.length + " 条";
+  if (okCount === picked.length) {
+    // 全部成功：清掉搜索结果和关键词，准备下一次搜索
+    $("searchBox").style.display = "none";
+    $("resultList").innerHTML = "";
+    lastResults = [];
+    $("inp").value = "";
+    renderResInfo();
+  }
   $("btnBatch").disabled = false;
   $("btnGo").disabled = false;
 };
