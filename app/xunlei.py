@@ -788,11 +788,43 @@ class XunleiClient:
     }
     """
 
+    _API_PATCH_JS = r"""
+    async (args) => {
+      const resp = await fetch(args.url, {
+        method: 'PATCH',
+        headers: Object.assign(
+          {'Content-Type': 'application/json'}, args.headers),
+        credentials: 'include',
+        body: JSON.stringify(args.body),
+      });
+      return {status: resp.status, body: await resp.text()};
+    }
+    """
+
+    async def _api_rename(
+        self, page: Page, url_tpl: str, headers: dict,
+        file_id: str, new_name: str,
+    ) -> None:
+        """调文件接口重命名：PATCH drive/v1/files/{id} {"name": ...}。"""
+        parts = urllib.parse.urlsplit(url_tpl)
+        path = parts.path.rstrip("/") + "/" + urllib.parse.quote(file_id)
+        url = urllib.parse.urlunsplit(
+            (parts.scheme, parts.netloc, path, "", ""))
+        res = await page.evaluate(
+            self._API_PATCH_JS,
+            {"url": url, "headers": headers, "body": {"name": new_name}})
+        if res["status"] not in (200, 201, 204):
+            raise XunleiError(
+                f"重命名失败（接口状态 {res['status']}）："
+                f"{str(res.get('body') or '')[:200]}",
+                step="rename")
+
     async def cleanup_small_files(
         self,
         folder_path: list[str],
         torrent_name: str,
         threshold_bytes: int,
+        rename_main: bool = False,
     ) -> dict:
         """转存成功后，进目标文件夹里新建的种子文件夹，删掉小文件。
 
@@ -809,6 +841,7 @@ class XunleiClient:
             url_tpl, headers = captured
             entry = None
             small: list[dict] = []
+            inner: list[dict] = []
             # 离线任务建文件夹可能稍有延迟，最多等约 60 秒
             for attempt in range(12):
                 children = await self._walk_children(
@@ -841,10 +874,29 @@ class XunleiClient:
                 await page.wait_for_timeout(5000)
             if entry is None:
                 return {"ok": True, "deleted": [],
-                        "note": "没找到新建的种子文件夹，跳过清理"}
+                        "note": "没找到新建的种子文件夹，跳过清理与改名"}
+            renamed = ""
+            if rename_main:
+                files = [f for f in inner
+                         if f.get("kind") != "drive#folder"]
+                if files:
+                    main_file = max(
+                        files, key=lambda f: int(f.get("size") or 0))
+                    old_name = str(main_file.get("name") or "")
+                    ext = ("." + old_name.rsplit(".", 1)[-1]
+                           if "." in old_name else "")
+                    new_name = str(entry.get("name")) + ext
+                    if old_name != new_name:
+                        await self._api_rename(
+                            page, url_tpl, headers,
+                            str(main_file.get("id") or ""), new_name)
+                        renamed = f"{old_name} → {new_name}"
             if not small:
-                return {"ok": True, "deleted": [],
-                        "note": "种子里没有小于阈值的文件，无需清理"}
+                note = "种子里没有小于阈值的文件，无需清理"
+                if renamed:
+                    note += f"；已改名：{renamed}"
+                return {"ok": True, "deleted": [], "renamed": renamed,
+                        "note": note}
             names = [str(f.get("name")) for f in small]
             # 走 UI 删除：进目标文件夹 → 进种子文件夹 → 逐个勾选 → 删除
             await page.goto(PAN_URL, wait_until="domcontentloaded")
@@ -874,8 +926,11 @@ class XunleiClient:
             await page.wait_for_timeout(1200)
             await self._try_click_texts(page, ["确定", "确认", "删除"])
             await page.wait_for_timeout(2500)
-            return {"ok": True, "deleted": names,
-                    "note": f"已清理 {len(names)} 个小文件"}
+            note = f"已清理 {len(names)} 个小文件"
+            if renamed:
+                note += f"；已改名：{renamed}"
+            return {"ok": True, "deleted": names, "renamed": renamed,
+                    "note": note}
 
     async def add_offline_task(
         self,

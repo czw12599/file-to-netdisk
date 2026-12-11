@@ -57,7 +57,7 @@ app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.5"
+APP_VERSION = "2.0.6"
 
 
 @app.get("/api/health")
@@ -159,25 +159,34 @@ class TransferIn(BaseModel):
     title: str | None = None  # 搜索结果的标题，磁力无 dn 时用作显示名
     cleanup: bool = True  # 转存后自动清理种子里的小文件
     cleanup_mb: int = 50  # 小于多少 MB 的文件会被清理
+    rename: bool = True  # 把主文件改名为种子文件夹名
 
 
 async def _run_cleanup(
     segments: list[str], name: str, enabled: bool, mb: int,
+    rename: bool = True,
 ) -> str:
-    """转存成功后跑自动清理，返回一句附加说明（失败不影响转存结果）。"""
-    if not enabled or mb <= 0 or not name:
+    """转存成功后跑自动清理与改名，返回附加说明（失败不影响转存）。"""
+    if (not enabled and not rename) or not name:
         return ""
     try:
         res = await client.cleanup_small_files(
-            segments, name, int(mb) * 1024 * 1024)
+            segments, name,
+            int(mb) * 1024 * 1024 if enabled and mb > 0 else 0,
+            rename_main=rename)
     except XunleiError as exc:
         return f"；自动清理失败：{exc}"
     except Exception as exc:
         return f"；自动清理出错：{exc}"
     deleted = res.get("deleted") or []
+    parts = []
     if deleted:
-        return (f"；已自动清理 {len(deleted)} 个小文件："
-                + "、".join(deleted))
+        parts.append(f"已自动清理 {len(deleted)} 个小文件："
+                     + "、".join(deleted))
+    if res.get("renamed"):
+        parts.append(f"已改名：{res['renamed']}")
+    if parts:
+        return "；" + "；".join(parts)
     return f"；清理：{res.get('note') or '无'}"
 
 
@@ -228,7 +237,7 @@ async def transfer(body: TransferIn) -> dict:
             "magnet": magnet,
         }
     note = await _run_cleanup(
-        segments, name, body.cleanup, body.cleanup_mb)
+        segments, name, body.cleanup, body.cleanup_mb, body.rename)
     message = str(result.get("message") or "") + note
     db.record_transfer(
         body.input,
@@ -426,6 +435,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <label><input type="checkbox" id="ckCleanup" checked> 转存后自动清理小文件：删掉种子文件夹里小于</label>
       <input type="number" id="inpCleanupMb" value="50" min="1" max="10240" style="width:72px">
       <span>MB 的文件（只清这次新建的种子文件夹，不动其他文件）</span>
+      <label><input type="checkbox" id="ckRename" checked> 主文件改名为文件夹名</label>
     </div>
   </div>
 
@@ -650,7 +660,8 @@ async function transferOne(input, title) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ input: input, title: title || "", folder_path: targetPath,
         cleanup: $("ckCleanup").checked,
-        cleanup_mb: parseInt($("inpCleanupMb").value, 10) || 50 })
+        cleanup_mb: parseInt($("inpCleanupMb").value, 10) || 50,
+        rename: $("ckRename").checked })
     });
     const j = await r.json();
     if (j.magnet) log("磁力链接：" + j.magnet);
