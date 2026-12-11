@@ -209,29 +209,76 @@ def parse_search_results(html_text: str, base_url: str) -> list[dict]:
     return out
 
 
+def _search_bases() -> list[str]:
+    """搜索数据源列表：主域名在前，默认数据源时追加镜像域名自动切换。"""
+    base = config.MAGNET_SEARCH_BASE
+    if not base:
+        return []
+    bases = [base]
+    if "0cili.eu" in base:
+        for mirror in config.MAGNET_SEARCH_MIRRORS:
+            if mirror not in bases:
+                bases.append(mirror)
+    return bases
+
+
+def _describe_http_error(exc: Exception) -> str:
+    """把 httpx 异常翻成可定位的原因（其 str() 对超时/连接失败常为空）。"""
+    name = type(exc).__name__
+    detail = str(exc).strip()
+    cause = exc.__cause__
+    while cause is not None and not detail:
+        detail = str(cause).strip()
+        cause = cause.__cause__
+    if "Timeout" in name:
+        kind = "连接超时"
+    elif "Connect" in name:
+        kind = "连接失败（域名解析或网络不通）"
+    elif "HTTPStatus" in name:
+        kind = "数据源返回错误状态"
+    else:
+        kind = "请求失败"
+    return f"{kind} [{name}]" + (f" {detail}" if detail else "")
+
+
+async def _fetch_search_page(keyword: str) -> tuple[str, str]:
+    """依次尝试主域名与镜像域名抓搜索页，返回 (html, final_url)。
+
+    全部失败时报错并逐个列出每个域名的失败原因，便于定位是
+    DNS 污染、网络不通还是数据源本身的问题。
+    """
+    bases = _search_bases()
+    if not bases:
+        raise ResolverError(
+            "磁力搜索数据源已禁用（MAGNET_SEARCH_BASE 为空），"
+            "请直接粘贴 magnet:? 开头的磁力链接")
+    errors: list[str] = []
+    async with httpx.AsyncClient(
+        timeout=15,
+        follow_redirects=True,
+        headers={"User-Agent": _USER_AGENT},
+    ) as client:
+        for base in bases:
+            url = base.replace("{query}", urllib.parse.quote(keyword))
+            host = urllib.parse.urlparse(url).hostname or url
+            try:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                return resp.text, str(resp.url)
+            except httpx.HTTPError as exc:
+                errors.append(f"{host}: {_describe_http_error(exc)}")
+    raise ResolverError(
+        "搜索数据源请求失败（已试主域名与镜像）："
+        + "；".join(errors)
+        + "。可到 https://cili.st/ 查最新域名")
+
+
 async def search_magnets(keyword: str) -> list[dict]:
     """搜索番号/关键词，返回结果列表供用户手动挑（不自动选最大）。"""
     keyword = (keyword or "").strip()
     if not keyword:
         raise ResolverError("请输入要搜索的番号或关键词")
-    base = config.MAGNET_SEARCH_BASE
-    if not base:
-        raise ResolverError(
-            "磁力搜索数据源已禁用（MAGNET_SEARCH_BASE 为空），"
-            "请直接粘贴 magnet:? 开头的磁力链接")
-    url = base.replace("{query}", urllib.parse.quote(keyword))
-    try:
-        async with httpx.AsyncClient(
-            timeout=20,
-            follow_redirects=True,
-            headers={"User-Agent": _USER_AGENT},
-        ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            html_text = resp.text
-            final_url = str(resp.url)
-    except httpx.HTTPError as exc:
-        raise ResolverError(f"搜索数据源请求失败：{exc}") from exc
+    html_text, final_url = await _fetch_search_page(keyword)
     results = parse_search_results(html_text, final_url)
     if not results:
         raise ResolverError(
@@ -249,42 +296,30 @@ def _extract_magnet(html: str) -> str | None:
 
 
 async def _search_first_magnet(keyword: str) -> str:
-    base = config.MAGNET_SEARCH_BASE
-    if not base:
-        raise ResolverError(
-            "磁力搜索数据源已禁用（MAGNET_SEARCH_BASE 为空）："
-            "请恢复数据源配置，或直接粘贴 magnet:? 开头的磁力链接"
-        )
-    url = base.replace("{query}", urllib.parse.quote(keyword))
-    try:
-        async with httpx.AsyncClient(
-            timeout=20,
-            follow_redirects=True,
-            headers={"User-Agent": _USER_AGENT},
-        ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            html = resp.text
+    html, final_url = await _fetch_search_page(keyword)
 
-            # 第一步：搜索结果页直接含 magnet
-            magnet = _extract_magnet(html)
+    # 第一步：搜索结果页直接含 magnet
+    magnet = _extract_magnet(html)
+    if magnet:
+        return magnet
+
+    # 第二步：进详情页找（无极磁力 ØMagnet 的结果页只有详情链接），
+    # 按文件大小从大到小试，最多试前 3 条
+    candidates = _rank_detail_urls(html, final_url)[:3]
+    async with httpx.AsyncClient(
+        timeout=15,
+        follow_redirects=True,
+        headers={"User-Agent": _USER_AGENT},
+    ) as client:
+        for detail_url in candidates:
+            try:
+                dresp = await client.get(detail_url)
+                dresp.raise_for_status()
+            except httpx.HTTPError:
+                continue
+            magnet = _extract_magnet(dresp.text)
             if magnet:
                 return magnet
-
-            # 第二步：进详情页找（无极磁力 ØMagnet 的结果页只有详情链接），
-            # 按文件大小从大到小试，最多试前 3 条
-            candidates = _rank_detail_urls(html, str(resp.url))[:3]
-            for detail_url in candidates:
-                try:
-                    dresp = await client.get(detail_url)
-                    dresp.raise_for_status()
-                except httpx.HTTPError:
-                    continue
-                magnet = _extract_magnet(dresp.text)
-                if magnet:
-                    return magnet
-    except httpx.HTTPError as exc:
-        raise ResolverError(f"搜索数据源请求失败：{exc}") from exc
 
     raise ResolverError(
         "未解析到磁力链接：搜索无结果，或数据源页面结构已变化"

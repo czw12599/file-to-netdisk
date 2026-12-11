@@ -25,6 +25,17 @@ MAGNET_SEARCH_BASE = os.getenv(
     "MAGNET_SEARCH_BASE", "https://0cili.eu/search?q={query}"
 ).strip()
 
+# 无极磁力镜像域名（官方发布页 https://cili.st/ ，2026-12-11 核对）：
+# 主域名被 DNS 污染/连不上时按顺序自动切换。仅当使用默认数据源时启用；
+# 自定义 MAGNET_SEARCH_BASE 时不套用这些镜像。
+MAGNET_SEARCH_MIRRORS = [
+    "https://xcili.net/search?q={query}",
+    "https://1cili.net/search?q={query}",
+    "https://cili.info/search?q={query}",
+    "https://cili.uk/search?q={query}",
+    "https://wuji.me/search?q={query}",
+]
+
 # 默认目标文件夹（网盘内的文件夹名）；留空表示根目录。
 # 界面里填写的目标文件夹优先于此默认值。
 TARGET_FOLDER = os.getenv("TARGET_FOLDER", "").strip()

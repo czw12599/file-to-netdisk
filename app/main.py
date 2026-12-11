@@ -11,8 +11,10 @@
   GET  /api/history         最近转存记录（本地数据库）
 """
 
+import re
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
@@ -55,12 +57,55 @@ app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.4"
+APP_VERSION = "2.0.5"
 
 
 @app.get("/api/health")
 async def health() -> dict:
     return {"ok": True, "version": APP_VERSION}
+
+
+UPDATE_COMMAND = (
+    "curl -fsSL https://raw.githubusercontent.com/czw12599/"
+    "magnet-to-cloud/main/install.sh | bash"
+)
+_VERSION_URLS = [
+    "https://raw.githubusercontent.com/czw12599/magnet-to-cloud/main/app/main.py",
+    "https://ghfast.top/https://raw.githubusercontent.com/czw12599/"
+    "magnet-to-cloud/main/app/main.py",
+]
+
+
+def _version_tuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v))
+
+
+@app.get("/api/update-check")
+async def update_check() -> dict:
+    """检查 GitHub 上是否有新版；有则返回一键更新命令（在 NAS 终端执行）。"""
+    errors = []
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as http:
+        for url in _VERSION_URLS:
+            try:
+                resp = await http.get(url)
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                errors.append(f"{type(exc).__name__}: {exc}".strip())
+                continue
+            m = re.search(r'APP_VERSION\s*=\s*"([\d.]+)"', resp.text)
+            if not m:
+                errors.append("未解析到版本号")
+                continue
+            latest = m.group(1)
+            return {
+                "ok": True,
+                "current": APP_VERSION,
+                "latest": latest,
+                "has_update": _version_tuple(latest) > _version_tuple(APP_VERSION),
+                "update_command": UPDATE_COMMAND,
+            }
+    return {"ok": False, "current": APP_VERSION,
+            "message": "检查更新失败：" + "；".join(errors)}
 
 
 @app.get("/api/login/status")
@@ -330,7 +375,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="sub">输入番号 / 关键词，或直接粘贴磁力链接，一键转存到你的迅雷网盘。</div>
       </div>
     </div>
-    <div class="hero-tags"><span>🔍 磁力搜索</span><span>☁️ 迅雷网盘</span><span>🗂️ 多选批量转存</span><span>🧹 小文件自动清理</span></div>
+    <div class="hero-tags"><span>🔍 磁力搜索</span><span>☁️ 迅雷网盘</span><span>🗂️ 多选批量转存</span><span>🧹 小文件自动清理</span><button class="ghost" id="btnUpdate" type="button">⬆️ 检查更新</button></div>
   </div>
 
   <div class="card">
@@ -412,6 +457,28 @@ function log(msg) {
   el.scrollTop = el.scrollHeight;
 }
 
+async function checkUpdate() {
+  log("正在检查更新 …");
+  try {
+    const r = await fetch("/api/update-check");
+    const j = await r.json();
+    if (!j.ok) { log("✗ " + (j.message || "检查更新失败")); return; }
+    if (!j.has_update) {
+      log("✓ 已是最新版 v" + j.current);
+      return;
+    }
+    log("⬆️ 发现新版 v" + j.latest + "（当前 v" + j.current + "）");
+    log("在 NAS 终端执行这一行即可一键更新（登录数据不丢）：");
+    log(j.update_command);
+    try {
+      await navigator.clipboard.writeText(j.update_command);
+      log("更新命令已复制到剪贴板，去 NAS 终端粘贴执行即可。");
+    } catch (e) { /* 剪贴板不可用时日志里已有命令 */ }
+  } catch (e) {
+    log("✗ 检查更新失败：" + e);
+  }
+}
+
 async function checkStatus() {
   try {
     const r = await fetch("/api/login/status");
@@ -471,6 +538,7 @@ function stopQr() {
   $("qrBox").style.display = "none";
 }
 
+$("btnUpdate").onclick = checkUpdate;
 $("btnLogin").onclick = startQr;
 $("btnStatus").onclick = checkStatus;
 $("btnQrRefresh").onclick = async () => {
