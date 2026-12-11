@@ -57,7 +57,7 @@ app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 
 
 @app.get("/api/health")
