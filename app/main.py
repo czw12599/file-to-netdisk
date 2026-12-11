@@ -57,7 +57,7 @@ app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.7"
+APP_VERSION = "2.0.8"
 
 
 @app.get("/api/health")
@@ -66,13 +66,13 @@ async def health() -> dict:
 
 
 UPDATE_COMMAND = (
-    "curl -fsSL https://raw.githubusercontent.com/czw12599/"
-    "magnet-to-cloud/main/install.sh | bash"
+    "curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/"
+    "czw12599/magnet-to-cloud/main/install.sh | bash"
 )
 _VERSION_URLS = [
-    "https://raw.githubusercontent.com/czw12599/magnet-to-cloud/main/app/main.py",
     "https://ghfast.top/https://raw.githubusercontent.com/czw12599/"
     "magnet-to-cloud/main/app/main.py",
+    "https://raw.githubusercontent.com/czw12599/magnet-to-cloud/main/app/main.py",
 ]
 
 
