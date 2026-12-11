@@ -57,7 +57,7 @@ app = FastAPI(title="Magnet to Cloud", lifespan=lifespan)
 #         （顺带修复 1.8.0 误删的 showResults 函数）
 # → 1.9.1 任务日志改成固定高度小框，内容多了上下滚动
 # → 2.0.0 网页界面全面美化：渐变顶栏、卡片阴影、圆角与状态徽章
-APP_VERSION = "2.0.6"
+APP_VERSION = "2.0.7"
 
 
 @app.get("/api/health")
@@ -384,7 +384,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="sub">输入番号 / 关键词，或直接粘贴磁力链接，一键转存到你的迅雷网盘。</div>
       </div>
     </div>
-    <div class="hero-tags"><span>🔍 磁力搜索</span><span>☁️ 迅雷网盘</span><span>🗂️ 多选批量转存</span><span>🧹 小文件自动清理</span><button class="ghost" id="btnUpdate" type="button">⬆️ 检查更新</button></div>
+    <div class="hero-tags"><span>🔍 磁力搜索</span><span>☁️ 迅雷网盘</span><span>🗂️ 多选批量转存</span><span>🧹 小文件自动清理</span><button class="ghost" id="btnUpdate" type="button">⬆️ 检查更新</button><span id="updateInfo"></span></div>
   </div>
 
   <div class="card">
@@ -468,15 +468,23 @@ function log(msg) {
 }
 
 async function checkUpdate() {
+  const info = $("updateInfo");
+  info.textContent = "正在检查 …";
   log("正在检查更新 …");
   try {
     const r = await fetch("/api/update-check");
     const j = await r.json();
-    if (!j.ok) { log("✗ " + (j.message || "检查更新失败")); return; }
+    if (!j.ok) {
+      info.textContent = "检查失败，见日志";
+      log("✗ " + (j.message || "检查更新失败"));
+      return;
+    }
     if (!j.has_update) {
+      info.textContent = "已是最新版 v" + j.current;
       log("✓ 已是最新版 v" + j.current);
       return;
     }
+    info.textContent = "发现新版 v" + j.latest + "（当前 v" + j.current + "），更新命令已复制";
     log("⬆️ 发现新版 v" + j.latest + "（当前 v" + j.current + "）");
     log("在 NAS 终端执行这一行即可一键更新（登录数据不丢）：");
     log(j.update_command);
@@ -485,6 +493,7 @@ async function checkUpdate() {
       log("更新命令已复制到剪贴板，去 NAS 终端粘贴执行即可。");
     } catch (e) { /* 剪贴板不可用时日志里已有命令 */ }
   } catch (e) {
+    info.textContent = "检查失败，见日志";
     log("✗ 检查更新失败：" + e);
   }
 }
