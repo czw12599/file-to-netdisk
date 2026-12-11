@@ -23,7 +23,7 @@
 一键安装（重复运行同一条命令即更新到最新版，登录数据不丢）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/czw12599/magnet-to-cloud/main/install.sh | bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/czw12599/magnet-to-cloud/main/install.sh | bash
 ```
 
 或手动部署：
